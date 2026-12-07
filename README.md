@@ -1,0 +1,27 @@
+# Portdog
+
+Portdog is a local, read-only terminal tool for inspecting network sockets and the processes that own them.
+
+## First increment
+
+The Linux TUI shows a current snapshot of TCP and UDP sockets, their local and remote endpoints, TCP state, and the process currently holding each socket when readable. It refreshes while open. It does not yet prove which process originally opened a connection or provide domains, saved history, alerts, reports, or Advanced mode.
+
+The first Linux target is Arch, followed by Debian. Windows and macOS support will come later.
+
+## Build requirements
+
+Rust 1.88 or newer and a C++17 compiler.
+
+## Run from source
+
+Build and run as your normal user:
+
+```sh
+cargo run
+```
+
+Portdog starts on Inspection. Press `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
+
+## Current limits
+
+This increment reports current socket snapshots. It does not capture packet payloads or preserve history after exit. An unknown process owner can mean the process was inaccessible or ended while Portdog was collecting. Advanced mode and system-wide process attribution come later.

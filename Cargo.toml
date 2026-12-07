@@ -1,0 +1,13 @@
+[package]
+name = "portdog"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+crossterm = "0.29"
+cxx = "1.0.202"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+[build-dependencies]
+cxx-build = "1.0.202"
