@@ -20,6 +20,14 @@ Build and run as your normal user:
 cargo run
 ```
 
+If this Arch setup reports that `ld.lld` cannot load `libxml2.so.2`, choose the system BFD linker for the build:
+
+```sh
+RUSTFLAGS='-C link-arg=-fuse-ld=bfd' cargo run
+```
+
+This flag only affects compilation. After a successful build, run `./target/debug/portdog` directly without it. A normal Arch or Debian toolchain with a working default linker can use plain `cargo run`.
+
 Portdog starts on Inspection. Press `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
 
 ## Current limits
