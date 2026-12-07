@@ -30,6 +30,23 @@ This flag only affects compilation. After a successful build, run `./target/debu
 
 Portdog starts on Inspection. Press `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
 
+## Local packages
+
+The Arch `PKGBUILD` builds from this checkout; it is not an AUR submission:
+
+```sh
+cd packaging/arch
+makepkg
+```
+
+On Debian, build a local `.deb` with `dpkg-deb`:
+
+```sh
+./packaging/debian/build-deb.sh
+```
+
+The Debian builder uses a local maintainer placeholder for private testing. Choose the public license and maintainer details before distributing packages.
+
 ## Current limits
 
 This increment reports current socket snapshots. It does not capture packet payloads or preserve history after exit. An unknown process owner can mean the process was inaccessible or ended while Portdog was collecting. Advanced mode and system-wide process attribution come later.
