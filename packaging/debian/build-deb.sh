@@ -3,6 +3,7 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 version="$(awk -F '"' '/^version = / { print $2; exit }' "${project_root}/Cargo.toml")"
+deb_revision="${DEB_REVISION:-4}"
 maintainer="${DEB_MAINTAINER:-Portdog local build <noreply@localhost>}"
 dpkg_deb="${DPKG_DEB:-dpkg-deb}"
 package_dir="${PORTDOG_PACKAGE_DIR:-${project_root}/target/packages}"
@@ -29,7 +30,7 @@ mkdir -p "${stage}/DEBIAN" "${package_dir}"
 
 cat > "${stage}/DEBIAN/control" <<EOF
 Package: portdog
-Version: ${version}
+Version: ${version}-${deb_revision}
 Section: net
 Priority: optional
 Architecture: ${deb_arch}
@@ -40,6 +41,6 @@ Description: Local read-only Linux network socket TUI
  where the current user can read them.
 EOF
 
-output="${package_dir}/portdog_${version}_${deb_arch}.deb"
+output="${package_dir}/portdog_${version}-${deb_revision}_${deb_arch}.deb"
 "${dpkg_deb}" --root-owner-group --build "${stage}" "${output}"
 printf 'Built %s\n' "${output}"

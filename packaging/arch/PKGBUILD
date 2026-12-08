@@ -1,6 +1,6 @@
 pkgname=portdog
 pkgver=0.1.0
-pkgrel=1
+pkgrel=4
 pkgdesc='Local read-only Linux network socket TUI'
 arch=('x86_64')
 url='https://github.com/rayfromroblox/portdog'

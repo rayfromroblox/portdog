@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 
-use crate::app::App;
+use crate::app::{App, GroupKey, GroupKind, ProcessGroup, VisibleRow};
 
 const GOLD: Color = Color::Rgb(190, 174, 38);
 const TEAL: Color = Color::Rgb(75, 151, 151);
@@ -18,28 +18,34 @@ const SELECTED: Color = Color::Rgb(48, 48, 35);
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < 76 || area.height < 18 {
+    if area.width < 76 || area.height < 19 {
         frame.render_widget(
-            Paragraph::new("Resize the terminal to at least 76 columns by 18 rows.")
+            Paragraph::new("Resize the terminal to at least 76 columns by 19 rows.")
                 .style(Style::default().fg(PAPER).bg(Color::Black)),
             area,
         );
         return;
     }
 
+    frame.render_widget(
+        Block::default().style(Style::default().bg(Color::Black)),
+        area,
+    );
+
     let sections = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
         Constraint::Min(5),
-        Constraint::Length(5),
+        Constraint::Length(6),
         Constraint::Length(2),
     ])
     .split(area);
+    let (groups, visible_rows) = app.display_rows();
 
     draw_header(frame, sections[0]);
-    draw_filters(frame, sections[1], app);
-    draw_table(frame, sections[2], app);
-    draw_details(frame, sections[3], app);
+    draw_filters(frame, sections[1], app, groups.len());
+    draw_table(frame, sections[2], app, &groups, &visible_rows);
+    draw_details(frame, sections[3], app, &groups, &visible_rows);
     draw_help(frame, sections[4]);
 }
 
@@ -73,8 +79,17 @@ fn draw_header(frame: &mut Frame, area: ratatui::layout::Rect) {
     frame.render_widget(header, area);
 }
 
-fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
-    let status = format!("PROTOCOL: {} (T)", app.filter_name());
+fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App, group_count: usize) {
+    let status = if app.loading {
+        format!("PROTOCOL: {} (T)  |  READING SNAPSHOT", app.filter_name())
+    } else {
+        format!(
+            "AUTO: 500MS  |  PROTOCOL: {} (T)  |  {} GROUPS  |  {} SOCKETS",
+            app.filter_name(),
+            group_count,
+            app.socket_count()
+        )
+    };
     let line = Paragraph::new(Line::from(vec![
         Span::styled(
             "[INSPECTION]",
@@ -82,11 +97,6 @@ fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         ),
         Span::raw("  "),
         Span::styled(status, Style::default().fg(TEAL)),
-        Span::raw("  |  "),
-        Span::styled(
-            format!("{} SOCKETS", app.rows().len()),
-            Style::default().fg(PAPER),
-        ),
     ]))
     .block(
         Block::default()
@@ -96,7 +106,25 @@ fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     frame.render_widget(line, area);
 }
 
-fn draw_table(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
+fn draw_table(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    app: &App,
+    groups: &[ProcessGroup<'_>],
+    visible_rows: &[VisibleRow],
+) {
+    if app.loading {
+        let loading = Paragraph::new("Reading current socket tables and process owners.")
+            .style(Style::default().fg(PAPER))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(GOLD)),
+            );
+        frame.render_widget(loading, area);
+        return;
+    }
+
     if let Some(error) = &app.error {
         let message = Paragraph::new(vec![
             Line::from(Span::styled(
@@ -115,53 +143,68 @@ fn draw_table(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         return;
     }
 
-    let rows = app.rows();
-    let table_rows = rows.iter().map(|socket| {
-        let owner = if socket.pid == 0 {
-            "unattributed".to_owned()
-        } else if socket.owner_count > 1 {
-            format!(
-                "{} {} (+{})",
-                socket.pid,
-                socket.process,
-                socket.owner_count - 1
-            )
-        } else {
-            format!("{} {}", socket.pid, socket.process)
-        };
-        let protocol_color = if socket.protocol == "TCP" {
-            TEAL
-        } else {
-            AMBER
-        };
-        Row::new(vec![
-            Cell::from(socket.protocol.as_str()).style(Style::default().fg(protocol_color)),
-            Cell::from(if socket.family == "IPv6" { "6" } else { "4" })
-                .style(Style::default().fg(MUTED)),
-            Cell::from(socket.local.as_str()).style(Style::default().fg(TEAL)),
-            Cell::from(socket.remote.as_str()).style(Style::default().fg(AMBER)),
-            Cell::from(socket.state.as_str()).style(Style::default().fg(GREEN)),
-            Cell::from(owner).style(Style::default().fg(PAPER)),
-        ])
+    let rows = visible_rows.iter().map(|visible| match visible {
+        VisibleRow::Group(key) => {
+            let group = find_group(groups, key);
+            let marker = if app.expanded.contains(key) {
+                "[-]"
+            } else {
+                "[+]"
+            };
+            let identity = match key.kind {
+                GroupKind::Process => format!("PID {}", key.pid),
+                GroupKind::Shared => "shared".to_owned(),
+                GroupKind::Unattributed => "unknown".to_owned(),
+            };
+            Row::new([
+                Cell::from(format!("{} {}", marker, key.name)),
+                Cell::from(identity),
+                Cell::from(format!("{} sockets", group.sockets.len())),
+                Cell::from(""),
+                Cell::from(""),
+            ])
+            .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD))
+        }
+        VisibleRow::Socket { group: key, index } => {
+            let group = find_group(groups, key);
+            let socket = group.sockets[*index];
+            let identity = match key.kind {
+                GroupKind::Process => format!("PID {}", key.pid),
+                GroupKind::Shared => format!("{} owners", socket.owner_count),
+                GroupKind::Unattributed => "unknown".to_owned(),
+            };
+            let protocol_color = if socket.protocol == "TCP" {
+                TEAL
+            } else {
+                AMBER
+            };
+            Row::new([
+                Cell::from(format!("  {} {}", socket.protocol, socket.family))
+                    .style(Style::default().fg(protocol_color)),
+                Cell::from(identity).style(Style::default().fg(MUTED)),
+                Cell::from(socket.local.as_str()).style(Style::default().fg(TEAL)),
+                Cell::from(socket.remote.as_str()).style(Style::default().fg(AMBER)),
+                Cell::from(socket.state.as_str()).style(Style::default().fg(GREEN)),
+            ])
+        }
     });
+
     let header = Row::new([
-        "PROTO",
-        "IP",
-        "LOCAL ENDPOINT",
-        "REMOTE ENDPOINT",
+        "PROCESS / SOCKET",
+        "IDENTITY",
+        "LOCAL / COUNT",
+        "REMOTE",
         "STATE",
-        "CURRENT OWNER",
     ])
     .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD));
     let table = Table::new(
-        table_rows,
+        rows,
         [
-            Constraint::Length(5),
-            Constraint::Length(3),
-            Constraint::Percentage(24),
-            Constraint::Percentage(24),
-            Constraint::Length(12),
-            Constraint::Min(18),
+            Constraint::Length(16),
+            Constraint::Length(10),
+            Constraint::Percentage(21),
+            Constraint::Percentage(21),
+            Constraint::Length(10),
         ],
     )
     .header(header)
@@ -176,10 +219,10 @@ fn draw_table(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(GOLD))
-            .title(" Current sockets "),
+            .title(" Processes and sockets "),
     );
 
-    let mut state = TableState::default().with_selected(if rows.is_empty() {
+    let mut state = TableState::default().with_selected(if visible_rows.is_empty() {
         None
     } else {
         Some(app.selected)
@@ -187,34 +230,108 @@ fn draw_table(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-fn draw_details(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
-    let lines = if let Some(socket) = app.selected_socket() {
-        let owner = if socket.pid == 0 {
-            "unattributed".to_owned()
-        } else if socket.owner_count > 1 {
-            format!(
-                "PID {} {} (shared by {} processes)",
-                socket.pid, socket.process, socket.owner_count
-            )
-        } else {
-            format!("PID {} {}", socket.pid, socket.process)
-        };
-        vec![
-            Line::from(format!(
-                "{} {} {}  |  Owner: {}",
-                socket.protocol, socket.family, socket.state, owner
-            )),
-            Line::from(format!("Local: {}", socket.local)),
-            Line::from(format!("Remote: {}", socket.remote)),
-        ]
-    } else {
-        vec![
+fn draw_details(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    app: &App,
+    groups: &[ProcessGroup<'_>],
+    visible_rows: &[VisibleRow],
+) {
+    if app.loading {
+        let loading = Paragraph::new("Refreshing current socket details.")
+            .style(Style::default().fg(PAPER))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(GOLD))
+                    .title(" Details "),
+            );
+        frame.render_widget(loading, area);
+        return;
+    }
+
+    let lines = match visible_rows.get(app.selected) {
+        Some(VisibleRow::Group(key)) => {
+            let group = find_group(groups, key);
+            match key.kind {
+                GroupKind::Process => {
+                    let executable = group
+                        .sockets
+                        .iter()
+                        .find(|socket| !socket.executable.is_empty())
+                        .map(|socket| socket.executable.as_str())
+                        .unwrap_or("unavailable");
+                    vec![
+                        Line::from(Span::styled(
+                            "PROCESS",
+                            Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+                        )),
+                        Line::from(format!(
+                            "{} | PID {} | {} current sockets",
+                            key.name,
+                            key.pid,
+                            group.sockets.len()
+                        )),
+                        Line::from(format!("Executable: {}", executable)),
+                        Line::from(if app.expanded.contains(key) {
+                            "Press Enter to collapse this process."
+                        } else {
+                            "Press Enter to expand this process."
+                        }),
+                    ]
+                }
+                GroupKind::Shared => vec![
+                    Line::from(Span::styled(
+                        "SHARED SOCKETS",
+                        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(format!(
+                        "{} sockets have multiple current owners.",
+                        group.sockets.len()
+                    )),
+                    Line::from("Basic mode keeps them separate instead of assigning one process."),
+                ],
+                GroupKind::Unattributed => vec![
+                    Line::from(Span::styled(
+                        "UNATTRIBUTED SOCKETS",
+                        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(format!(
+                        "{} sockets have no readable process owner.",
+                        group.sockets.len()
+                    )),
+                    Line::from("The process may have exited or be outside this user's access."),
+                ],
+            }
+        }
+        Some(VisibleRow::Socket { group: key, index }) => {
+            let group = find_group(groups, key);
+            let socket = group.sockets[*index];
+            let owner = match key.kind {
+                GroupKind::Process => format!("PID {} {}", key.pid, key.name),
+                GroupKind::Shared => format!("shared by {} processes", socket.owner_count),
+                GroupKind::Unattributed => "unattributed".to_owned(),
+            };
+            let mut lines = vec![
+                Line::from(format!(
+                    "{} {} {} | Owner: {}",
+                    socket.protocol, socket.family, socket.state, owner
+                )),
+                Line::from(format!("Local: {}", socket.local)),
+                Line::from(format!("Remote: {}", socket.remote)),
+            ];
+            if key.kind == GroupKind::Process && !socket.executable.is_empty() {
+                lines.push(Line::from(format!("Executable: {}", socket.executable)));
+            }
+            lines
+        }
+        None => vec![
             Line::from(Span::styled(
                 "SNAPSHOT",
                 Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
             )),
             Line::from("No sockets are visible in this snapshot."),
-        ]
+        ],
     };
     let detail = Paragraph::new(lines)
         .wrap(Wrap { trim: true })
@@ -228,10 +345,17 @@ fn draw_details(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     frame.render_widget(detail, area);
 }
 
+fn find_group<'g, 's>(groups: &'g [ProcessGroup<'s>], key: &GroupKey) -> &'g ProcessGroup<'s> {
+    groups
+        .iter()
+        .find(|group| &group.key == key)
+        .expect("visible rows refer to current process groups")
+}
+
 fn draw_help(frame: &mut Frame, area: ratatui::layout::Rect) {
     let help = Paragraph::new(vec![
-        Line::from("UP/DOWN OR J/K SELECT  |  T PROTOCOL FILTER"),
-        Line::from("R REFRESH  |  Q QUIT  |  Auto-refresh every 2 seconds"),
+        Line::from("UP/DOWN OR J/K SELECT  |  ENTER EXPAND/COLLAPSE"),
+        Line::from("T FILTER  |  R REFRESH  |  Q QUIT  |  Refresh target: 500 ms"),
     ])
     .style(Style::default().fg(MUTED));
     frame.render_widget(help, area);

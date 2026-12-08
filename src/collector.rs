@@ -8,6 +8,7 @@ pub mod ffi {
         state: String,
         pid: u32,
         process: String,
+        executable: String,
         owner_count: u32,
     }
 
@@ -32,6 +33,7 @@ pub struct Socket {
     pub state: String,
     pub pid: u32,
     pub process: String,
+    pub executable: String,
     pub owner_count: u32,
 }
 
@@ -55,6 +57,7 @@ pub fn collect() -> SocketSnapshot {
                 state: socket.state.to_string(),
                 pid: socket.pid,
                 process: socket.process.to_string(),
+                executable: socket.executable.to_string(),
                 owner_count: socket.owner_count,
             })
             .collect(),

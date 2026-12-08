@@ -29,6 +29,7 @@ struct Owner {
   std::uint32_t pid = 0;
   std::uint32_t count = 0;
   std::string process;
+  std::string executable;
   std::unordered_set<std::uint32_t> pids;
 };
 
@@ -218,6 +219,12 @@ std::unordered_map<std::uint64_t, Owner> find_owners() {
           if (owner.pid == 0) {
             owner.pid = pid;
             owner.process = name;
+            std::error_code exe_error;
+            const auto executable = std::filesystem::read_symlink(
+                process_entry.path() / "exe", exe_error);
+            if (!exe_error) {
+              owner.executable = executable.string();
+            }
           }
           ++owner.count;
         }
@@ -256,12 +263,14 @@ Snapshot collect_sockets() {
     row.state = rust::String(socket.state);
     row.pid = 0;
     row.process = rust::String("unattributed");
+    row.executable = rust::String("");
     row.owner_count = 0;
 
     const auto owner = owners.find(socket.inode);
     if (owner != owners.end()) {
       row.pid = owner->second.pid;
       row.process = rust::String(owner->second.process);
+      row.executable = rust::String(owner->second.executable);
       row.owner_count = owner->second.count;
     }
     snapshot.sockets.push_back(std::move(row));
