@@ -67,3 +67,124 @@ pub fn collect() -> SocketSnapshot {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+
+    use super::{SocketSnapshot, collect};
+
+    fn assert_owned_endpoint(
+        snapshot: &SocketSnapshot,
+        protocol: &str,
+        family: &str,
+        local: &str,
+        remote: &str,
+        state: &str,
+        pid: u32,
+        process: &str,
+        executable: &str,
+    ) {
+        let socket = snapshot
+            .sockets
+            .iter()
+            .find(|socket| {
+                socket.protocol == protocol
+                    && socket.family == family
+                    && socket.local == local
+                    && socket.remote == remote
+            })
+            .unwrap_or_else(|| panic!("missing {protocol} {family} socket {local} -> {remote}"));
+
+        assert_eq!(socket.state, state);
+        assert_eq!(socket.pid, pid);
+        assert_eq!(socket.process, process);
+        assert_eq!(socket.executable, executable);
+        assert_eq!(socket.owner_count, 1);
+    }
+
+    #[test]
+    fn collects_ipv4_ipv6_tcp_udp_endpoints_and_process_owners() {
+        let tcp4_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let tcp4_client = TcpStream::connect(tcp4_listener.local_addr().unwrap()).unwrap();
+        let (_tcp4_server, _) = tcp4_listener.accept().unwrap();
+
+        let tcp6_listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let tcp6_client = TcpStream::connect(tcp6_listener.local_addr().unwrap()).unwrap();
+        let (_tcp6_server, _) = tcp6_listener.accept().unwrap();
+
+        let udp4_server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let udp4_client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp4_client
+            .connect(udp4_server.local_addr().unwrap())
+            .unwrap();
+        udp4_client.send(&[1]).unwrap();
+        let mut received = [0; 1];
+        udp4_server.recv_from(&mut received).unwrap();
+
+        let udp6_server =
+            UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)).unwrap();
+        let udp6_client =
+            UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0)).unwrap();
+        udp6_client
+            .connect(udp6_server.local_addr().unwrap())
+            .unwrap();
+        udp6_client.send(&[1]).unwrap();
+        udp6_server.recv_from(&mut received).unwrap();
+
+        let pid = std::process::id();
+        let process = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
+        let process = process.trim();
+        let executable = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let snapshot = collect();
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+
+        assert_owned_endpoint(
+            &snapshot,
+            "TCP",
+            "IPv4",
+            &tcp4_client.local_addr().unwrap().to_string(),
+            &tcp4_client.peer_addr().unwrap().to_string(),
+            "ESTABLISHED",
+            pid,
+            process,
+            &executable,
+        );
+        assert_owned_endpoint(
+            &snapshot,
+            "TCP",
+            "IPv6",
+            &tcp6_client.local_addr().unwrap().to_string(),
+            &tcp6_client.peer_addr().unwrap().to_string(),
+            "ESTABLISHED",
+            pid,
+            process,
+            &executable,
+        );
+        assert_owned_endpoint(
+            &snapshot,
+            "UDP",
+            "IPv4",
+            &udp4_client.local_addr().unwrap().to_string(),
+            &udp4_client.peer_addr().unwrap().to_string(),
+            "N/A",
+            pid,
+            process,
+            &executable,
+        );
+        assert_owned_endpoint(
+            &snapshot,
+            "UDP",
+            "IPv6",
+            &udp6_client.local_addr().unwrap().to_string(),
+            &udp6_client.peer_addr().unwrap().to_string(),
+            "N/A",
+            pid,
+            process,
+            &executable,
+        );
+    }
+}
