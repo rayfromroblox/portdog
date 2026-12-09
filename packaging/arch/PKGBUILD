@@ -1,6 +1,6 @@
 pkgname=portdog
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc='Local read-only Linux network socket TUI'
 arch=('x86_64')
 url='https://github.com/rayfromroblox/portdog'
@@ -21,7 +21,9 @@ prepare() {
 build() {
     cd "${_project_root}"
     export CARGO_TARGET_DIR="${srcdir}/target"
-    export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=bfd}"
+    if [[ "${RUSTFLAGS:-}" != *"-fuse-ld=bfd"* ]]; then
+        export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=bfd"
+    fi
     cargo build --frozen --release --locked
 }
 
