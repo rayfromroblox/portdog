@@ -2,7 +2,7 @@
 
 Portdog is a local, read-only terminal app for inspecting current network sockets and recent network events by process.
 
-It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Its event timeline records connection attempts, send requests, socket close requests, DNS queries and answers, and supported TCP state changes. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
+It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Process details include the user ID, parent process, start time, and executable when available. Press `Enter` on a process to expand its current sockets and recent events. Its event timeline records connection attempts, send requests, socket close requests, DNS queries and answers, and supported TCP state changes. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
 
 ## Install and run
 

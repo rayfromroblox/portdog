@@ -35,8 +35,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let sections = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Min(4),
-        Constraint::Length(8),
+        Constraint::Min(2),
+        Constraint::Length(10),
         Constraint::Length(2),
     ])
     .split(area);
@@ -114,6 +114,32 @@ fn capture_status(app: &App) -> &'static str {
         }
     } else {
         "EVENTS STARTING"
+    }
+}
+
+fn uid_label(uid: u32) -> String {
+    if uid == u32::MAX {
+        "unavailable".to_owned()
+    } else {
+        uid.to_string()
+    }
+}
+
+fn parent_label(pid: u32, name: &str) -> String {
+    if pid == 0 {
+        "unavailable".to_owned()
+    } else if name.is_empty() {
+        format!("PID {pid}")
+    } else {
+        format!("PID {pid} {name}")
+    }
+}
+
+fn started_label(value: &str) -> &str {
+    if value.is_empty() {
+        "unavailable"
+    } else {
+        value
     }
 }
 
@@ -288,25 +314,63 @@ fn draw_details(
             let group = find_group(groups, key);
             match key.kind {
                 GroupKind::Process => {
-                    let executable = group
-                        .sockets
-                        .iter()
-                        .find(|socket| !socket.executable.is_empty())
+                    let socket = group.sockets.first();
+                    let event = group.events.first();
+                    let uid = socket
+                        .map(|socket| socket.uid)
+                        .filter(|uid| *uid != u32::MAX)
+                        .or_else(|| event.map(|event| event.uid))
+                        .unwrap_or(u32::MAX);
+                    let parent_pid = socket
+                        .map(|socket| socket.parent_pid)
+                        .filter(|pid| *pid != 0)
+                        .or_else(|| event.map(|event| event.parent_pid))
+                        .unwrap_or(0);
+                    let parent_process = socket
+                        .map(|socket| socket.parent_process.as_str())
+                        .filter(|name| !name.is_empty())
+                        .or_else(|| {
+                            event
+                                .map(|event| event.parent_process.as_str())
+                                .filter(|name| !name.is_empty())
+                        })
+                        .unwrap_or("");
+                    let started_at = socket
+                        .map(|socket| socket.started_at.as_str())
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| {
+                            event
+                                .map(|event| event.started_at.as_str())
+                                .filter(|value| !value.is_empty())
+                        })
+                        .unwrap_or("unavailable");
+                    let executable = socket
                         .map(|socket| socket.executable.as_str())
+                        .filter(|path| !path.is_empty())
+                        .or_else(|| {
+                            event
+                                .map(|event| event.executable.as_str())
+                                .filter(|path| !path.is_empty())
+                        })
                         .unwrap_or("unavailable");
                     vec![
                         Line::from(Span::styled(
                             "PROCESS",
                             Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
                         )),
+                        Line::from(format!("{} | PID {}", key.name, key.pid)),
+                        Line::from(format!("User ID: {}", uid_label(uid))),
                         Line::from(format!(
-                            "{} | PID {} | {} sockets | {} recent events",
-                            key.name,
-                            key.pid,
+                            "Parent: {}",
+                            parent_label(parent_pid, parent_process)
+                        )),
+                        Line::from(format!("Started: {}", started_label(started_at))),
+                        Line::from(format!("Executable: {}", executable)),
+                        Line::from(format!(
+                            "{} current sockets | {} recent events",
                             group.sockets.len(),
                             group.events.len()
                         )),
-                        Line::from(format!("Executable: {}", executable)),
                         Line::from(if app.expanded.contains(key) {
                             "Press Enter to collapse this process."
                         } else {
@@ -376,8 +440,24 @@ fn draw_details(
                 Line::from(format!("Local: {}", socket.local)),
                 Line::from(format!("Remote: {}", socket.remote)),
             ];
-            if key.kind == GroupKind::Process && !socket.executable.is_empty() {
-                lines.push(Line::from(format!("Executable: {}", socket.executable)));
+            if key.kind == GroupKind::Process {
+                lines.push(Line::from(format!("User ID: {}", uid_label(socket.uid))));
+                lines.push(Line::from(format!(
+                    "Parent: {}",
+                    parent_label(socket.parent_pid, &socket.parent_process)
+                )));
+                lines.push(Line::from(format!(
+                    "Started: {}",
+                    started_label(&socket.started_at)
+                )));
+                lines.push(Line::from(format!(
+                    "Executable: {}",
+                    if socket.executable.is_empty() {
+                        "unavailable"
+                    } else {
+                        socket.executable.as_str()
+                    }
+                )));
             }
             lines
         }
@@ -399,6 +479,11 @@ fn draw_details(
                     event.timestamp, event.protocol, event.family, event.kind
                 )),
                 Line::from(format!("Context: {}", context)),
+                Line::from(format!(
+                    "User ID: {} | Parent: {}",
+                    uid_label(event.uid),
+                    parent_label(event.parent_pid, &event.parent_process)
+                )),
                 Line::from(format!(
                     "Direction: {} | State: {}",
                     event.direction, event.state

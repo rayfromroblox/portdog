@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace portdog {
 namespace {
@@ -39,9 +41,28 @@ struct RawSocket {
 struct Owner {
   std::uint32_t pid = 0;
   std::uint32_t count = 0;
+  std::uint32_t uid = std::numeric_limits<std::uint32_t>::max();
+  std::uint32_t parent_pid = 0;
   std::string process;
   std::string executable;
+  std::string parent_process;
+  std::string started_at;
+  std::uint64_t process_start_ticks = 0;
   std::unordered_set<std::uint32_t> pids;
+};
+
+struct ProcessMetadata {
+  std::uint32_t uid = std::numeric_limits<std::uint32_t>::max();
+  std::uint32_t parent_pid = 0;
+  std::string parent_process;
+  std::string started_at;
+  std::uint64_t process_start_ticks = 0;
+};
+
+struct EventProcessDetails {
+  bool read = false;
+  ProcessMetadata metadata;
+  std::string executable;
 };
 
 template <typename T>
@@ -193,6 +214,100 @@ bool process_id(const std::string& name, std::uint32_t& pid) {
   return !name.empty() && parse_number(name, pid);
 }
 
+std::uint32_t process_uid(const std::filesystem::path& process_path) {
+  std::ifstream input(process_path / "status");
+  std::string line;
+  while (std::getline(input, line)) {
+    if (line.compare(0, 4, "Uid:") == 0) {
+      std::istringstream values(line.substr(4));
+      std::uint32_t real_uid = 0;
+      std::uint32_t effective_uid = 0;
+      if (values >> real_uid >> effective_uid) {
+        return effective_uid;
+      }
+      return std::numeric_limits<std::uint32_t>::max();
+    }
+  }
+  return std::numeric_limits<std::uint32_t>::max();
+}
+
+std::uint64_t boot_time_seconds() {
+  static const std::uint64_t value = [] {
+    std::ifstream input("/proc/stat");
+    for (std::string line; std::getline(input, line);) {
+      std::istringstream fields(line);
+      std::string key;
+      std::uint64_t seconds = 0;
+      if (fields >> key >> seconds && key == "btime") {
+        return seconds;
+      }
+    }
+    return std::uint64_t{0};
+  }();
+  return value;
+}
+
+std::string process_start_time(std::uint64_t start_ticks) {
+  const long ticks_per_second = sysconf(_SC_CLK_TCK);
+  const auto boot_time = boot_time_seconds();
+  if (ticks_per_second <= 0 || boot_time == 0) {
+    return "";
+  }
+
+  const auto start_seconds = boot_time + start_ticks / static_cast<std::uint64_t>(ticks_per_second);
+  const auto timestamp = static_cast<std::time_t>(start_seconds);
+  std::tm utc = {};
+  if (gmtime_r(&timestamp, &utc) == nullptr) {
+    return "";
+  }
+
+  char formatted[32] = {};
+  if (std::strftime(formatted, sizeof(formatted), "%Y-%m-%d %H:%M:%S UTC", &utc) == 0) {
+    return "";
+  }
+  return formatted;
+}
+
+void read_process_metadata(const std::filesystem::path& process_path, ProcessMetadata& metadata) {
+  metadata.uid = process_uid(process_path);
+
+  std::ifstream input(process_path / "stat");
+  std::string line;
+  if (!std::getline(input, line)) {
+    return;
+  }
+
+  const auto comm_end = line.rfind(')');
+  if (comm_end == std::string::npos) {
+    return;
+  }
+
+  std::istringstream fields(line.substr(comm_end + 1));
+  char state = 0;
+  if (!(fields >> state >> metadata.parent_pid)) {
+    metadata.parent_pid = 0;
+    return;
+  }
+
+  std::string ignored;
+  for (int field = 5; field <= 21; ++field) {
+    if (!(fields >> ignored)) {
+      metadata.parent_pid = 0;
+      return;
+    }
+  }
+
+  if (fields >> metadata.process_start_ticks) {
+    metadata.started_at = process_start_time(metadata.process_start_ticks);
+  }
+
+  if (metadata.parent_pid != 0) {
+    std::ifstream parent_comm(std::filesystem::path("/proc") /
+                              std::to_string(metadata.parent_pid) / "comm");
+    std::getline(parent_comm, metadata.parent_process);
+  }
+}
+
 std::unordered_map<std::uint64_t, Owner> find_owners() {
   std::unordered_map<std::uint64_t, Owner> owners;
   std::error_code proc_error;
@@ -214,6 +329,8 @@ std::unordered_map<std::uint64_t, Owner> find_owners() {
     if (name.empty()) {
       name = "unknown process";
     }
+    ProcessMetadata metadata;
+    bool metadata_read = false;
     std::error_code fd_error;
     std::filesystem::directory_iterator fd_it(process_entry.path() / "fd", fd_error);
     while (!fd_error && fd_it != end) {
@@ -231,7 +348,16 @@ std::unordered_map<std::uint64_t, Owner> find_owners() {
         auto& owner = owners[inode];
         if (owner.pids.insert(pid).second) {
           if (owner.pid == 0) {
+            if (!metadata_read) {
+              read_process_metadata(process_entry.path(), metadata);
+              metadata_read = true;
+            }
             owner.pid = pid;
+            owner.uid = metadata.uid;
+            owner.parent_pid = metadata.parent_pid;
+            owner.parent_process = metadata.parent_process;
+            owner.started_at = metadata.started_at;
+            owner.process_start_ticks = metadata.process_start_ticks;
             owner.process = name;
             std::error_code exe_error;
             const auto executable = std::filesystem::read_symlink(
@@ -448,7 +574,6 @@ Snapshot collect_sockets() {
     return snapshot;
   }
 
-  // shortcut: procfs snapshots can miss short-lived sockets; replace with event collection for Advanced history.
   const auto owners = find_owners();
   for (const auto& socket : sockets) {
     SocketRecord row;
@@ -460,6 +585,11 @@ Snapshot collect_sockets() {
     row.pid = 0;
     row.process = rust::String("unattributed");
     row.executable = rust::String("");
+    row.uid = std::numeric_limits<std::uint32_t>::max();
+    row.parent_pid = 0;
+    row.parent_process = rust::String("");
+    row.started_at = rust::String("");
+    row.process_start_ticks = 0;
     row.owner_count = 0;
 
     const auto owner = owners.find(socket.inode);
@@ -467,6 +597,11 @@ Snapshot collect_sockets() {
       row.pid = owner->second.pid;
       row.process = rust::String(owner->second.process);
       row.executable = rust::String(owner->second.executable);
+      row.uid = owner->second.uid;
+      row.parent_pid = owner->second.parent_pid;
+      row.parent_process = rust::String(owner->second.parent_process);
+      row.started_at = rust::String(owner->second.started_at);
+      row.process_start_ticks = owner->second.process_start_ticks;
       row.owner_count = owner->second.count;
     }
     snapshot.sockets.push_back(std::move(row));
@@ -602,6 +737,7 @@ EventBatch poll_event_capture() {
   batch.dropped = kernel_dropped + monitor.local_dropped;
 
   const auto epoch_offset_ms = monotonic_to_epoch_offset_ms();
+  std::unordered_map<std::uint32_t, EventProcessDetails> process_details;
   for (const auto& observed : monitor.pending) {
     ConnectionEvent event;
     event.timestamp = rust::String(format_event_time(observed.timestamp_ns, epoch_offset_ms));
@@ -632,11 +768,28 @@ EventBatch poll_event_capture() {
                                                       observed.remote_port));
     event.state = rust::String(event_state(observed));
     event.pid = observed.pid;
+    event.uid = observed.uid;
     event.fd = observed.fd;
 
     const auto comm_length = strnlen(observed.comm, sizeof(observed.comm));
     std::string process(observed.comm, comm_length);
     if (observed.pid != 0) {
+      auto& details = process_details[observed.pid];
+      if (!details.read) {
+        const auto process_path = std::filesystem::path("/proc") / std::to_string(observed.pid);
+        read_process_metadata(process_path, details.metadata);
+        std::error_code exe_error;
+        const auto executable = std::filesystem::read_symlink(process_path / "exe", exe_error);
+        if (!exe_error) {
+          details.executable = executable.string();
+        }
+        details.read = true;
+      }
+      event.parent_pid = details.metadata.parent_pid;
+      event.parent_process = rust::String(details.metadata.parent_process);
+      event.started_at = rust::String(details.metadata.started_at);
+      event.process_start_ticks = details.metadata.process_start_ticks;
+      event.executable = rust::String(details.executable);
       if (process.empty()) {
         std::ifstream comm(std::filesystem::path("/proc") /
                            std::to_string(observed.pid) / "comm");
