@@ -30,22 +30,31 @@ This flag only affects compilation. After a successful build, run `./target/debu
 
 Portdog starts on Inspection. Use `Enter` to expand or collapse a process, `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
 
-## Local packages
+## Packages and releases
 
-The Arch `PKGBUILD` builds from this checkout; it is not an AUR submission:
+There are no prebuilt GitHub release downloads yet. These recipes build packages from the current checkout.
+
+### Arch
+
+Build and install the local package from the repository:
 
 ```sh
 cd packaging/arch
-makepkg
+makepkg -si
 ```
 
-On Debian, build a local `.deb` with `dpkg-deb`:
+This `PKGBUILD` works from this checkout; it is not an AUR submission.
+
+### Debian
+
+Build a local `.deb` with `dpkg-deb`, then install it:
 
 ```sh
 ./packaging/debian/build-deb.sh
+sudo apt install ./target/packages/portdog_*.deb
 ```
 
-The Debian builder uses a local maintainer placeholder for private testing. Choose the public license and maintainer details before distributing packages.
+If `target/packages` contains older builds, install the exact `.deb` filename printed by the builder. After installation, run `portdog` as your normal user. The Debian builder uses a local maintainer placeholder for private testing; choose the public license and maintainer details before distributing packages.
 
 ## Current limits
 
