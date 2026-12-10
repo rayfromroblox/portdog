@@ -6,14 +6,18 @@ It shows TCP and UDP endpoints, groups sockets by process, and refreshes about e
 
 ## Install and run
 
-Download the package for your Linux distribution from the [private Releases page](https://github.com/rayfromroblox/portdog/releases), then install it:
+Download the package for your Linux distribution from the [private preview release](https://github.com/rayfromroblox/portdog/releases/tag/internal-preview-2026-12-10). These commands assume the browser saved it to `~/Downloads`.
 
+Arch Linux x86_64:
 ```sh
-# Arch Linux
-sudo pacman -U ./portdog-*.pkg.tar.zst
+cd ~/Downloads
+sudo pacman -U ./portdog-0.1.0-6-x86_64.pkg.tar.zst
+```
 
-# Debian or Ubuntu
-sudo apt install ./portdog_*.deb
+Debian or Ubuntu amd64:
+```sh
+cd ~/Downloads
+sudo apt install ./portdog_0.1.0-5_amd64.deb
 ```
 
 After installation, run Portdog from any terminal:
