@@ -247,8 +247,23 @@ std::uint64_t boot_time_seconds() {
   return value;
 }
 
+long clock_ticks_per_second() {
+  static const long value = sysconf(_SC_CLK_TCK);
+  return value;
+}
+
+std::uint64_t process_start_monotonic_ns(std::uint64_t start_ticks) {
+  const auto ticks_per_second = clock_ticks_per_second();
+  if (ticks_per_second <= 0) {
+    return 0;
+  }
+  const auto ticks = static_cast<std::uint64_t>(ticks_per_second);
+  return (start_ticks / ticks) * 1000000000ULL +
+         (start_ticks % ticks) * 1000000000ULL / ticks;
+}
+
 std::string process_start_time(std::uint64_t start_ticks) {
-  const long ticks_per_second = sysconf(_SC_CLK_TCK);
+  const long ticks_per_second = clock_ticks_per_second();
   const auto boot_time = boot_time_seconds();
   if (ticks_per_second <= 0 || boot_time == 0) {
     return "";
@@ -507,6 +522,25 @@ std::string format_event_address(const std::uint8_t* bytes, bool ipv6, std::uint
   return address + ":" + std::to_string(port);
 }
 
+std::string safe_domain_name(const char* value, std::size_t length) {
+  constexpr char hex[] = "0123456789abcdef";
+  std::string safe;
+  safe.reserve(length);
+  for (std::size_t i = 0; i < length; ++i) {
+    const auto byte = static_cast<unsigned char>(value[i]);
+    if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+        (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.') {
+      safe.push_back(static_cast<char>(byte));
+    } else {
+      safe.push_back('\\');
+      safe.push_back('x');
+      safe.push_back(hex[byte >> 4]);
+      safe.push_back(hex[byte & 0x0f]);
+    }
+  }
+  return safe;
+}
+
 std::string event_kind(std::uint32_t kind) {
   switch (kind) {
     case PORTDOG_EVENT_CONNECT: return "CONNECT ATTEMPT";
@@ -514,7 +548,7 @@ std::string event_kind(std::uint32_t kind) {
     case PORTDOG_EVENT_TCP_STATE: return "TCP STATE";
     case PORTDOG_EVENT_CLOSE: return "SOCKET CLOSE REQUEST";
     case PORTDOG_EVENT_DNS_QUERY: return "DNS QUERY";
-    case PORTDOG_EVENT_DNS_ANSWER: return "DNS ANSWER";
+    case PORTDOG_EVENT_DNS_ANSWER: return "DNS RESPONSE";
     default: return "NETWORK EVENT";
   }
 }
@@ -536,7 +570,7 @@ std::string event_state(const portdog_event& event) {
     return "DNS query observed";
   }
   if (event.kind == PORTDOG_EVENT_DNS_ANSWER) {
-    return "DNS answer observed";
+    return "DNS response observed";
   }
   return "observed";
 }
@@ -741,6 +775,9 @@ EventBatch poll_event_capture() {
   for (const auto& observed : monitor.pending) {
     ConnectionEvent event;
     event.timestamp = rust::String(format_event_time(observed.timestamp_ns, epoch_offset_ms));
+    const auto event_epoch_ms = static_cast<std::int64_t>(observed.timestamp_ns / 1000000) +
+                                epoch_offset_ms;
+    event.timestamp_ms = event_epoch_ms > 0 ? static_cast<std::uint64_t>(event_epoch_ms) : 0;
     event.kind = rust::String(event_kind(observed.kind));
     event.source = rust::String(observed.kind == PORTDOG_EVENT_TCP_STATE
                                     ? "sock:inet_sock_set_state"
@@ -766,6 +803,15 @@ EventBatch poll_event_capture() {
     event.remote = rust::String(format_event_address(observed.remote,
                                                       observed.family == AF_INET6,
                                                       observed.remote_port));
+    event.remote_ip = rust::String(
+        format_event_ip(observed.remote, observed.family == AF_INET6));
+    const auto domain_length = strnlen(observed.domain, sizeof(observed.domain));
+    event.domain = rust::String(safe_domain_name(observed.domain, domain_length));
+    event.resolved_ip = rust::String(
+        observed.resolved_family == AF_INET || observed.resolved_family == AF_INET6
+            ? format_event_ip(observed.resolved_ip, observed.resolved_family == AF_INET6)
+            : "");
+    event.dns_ttl = observed.dns_ttl;
     event.state = rust::String(event_state(observed));
     event.pid = observed.pid;
     event.uid = observed.uid;
@@ -785,11 +831,23 @@ EventBatch poll_event_capture() {
         }
         details.read = true;
       }
-      event.parent_pid = details.metadata.parent_pid;
-      event.parent_process = rust::String(details.metadata.parent_process);
-      event.started_at = rust::String(details.metadata.started_at);
-      event.process_start_ticks = details.metadata.process_start_ticks;
-      event.executable = rust::String(details.executable);
+      const long ticks_per_second = clock_ticks_per_second();
+      const auto process_start_ns =
+          process_start_monotonic_ns(details.metadata.process_start_ticks);
+      const auto tick_tolerance_ns = ticks_per_second > 0
+                                        ? 1000000000ULL /
+                                              static_cast<std::uint64_t>(ticks_per_second)
+                                        : 0;
+      const bool process_identity_matches_event =
+          details.metadata.process_start_ticks != 0 && process_start_ns != 0 &&
+          observed.timestamp_ns + tick_tolerance_ns >= process_start_ns;
+      if (process_identity_matches_event) {
+        event.parent_pid = details.metadata.parent_pid;
+        event.parent_process = rust::String(details.metadata.parent_process);
+        event.started_at = rust::String(details.metadata.started_at);
+        event.process_start_ticks = details.metadata.process_start_ticks;
+        event.executable = rust::String(details.executable);
+      }
       if (process.empty()) {
         std::ifstream comm(std::filesystem::path("/proc") /
                            std::to_string(observed.pid) / "comm");

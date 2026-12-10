@@ -24,6 +24,7 @@ pub mod ffi {
 
     struct ConnectionEvent {
         timestamp: String,
+        timestamp_ms: u64,
         kind: String,
         source: String,
         direction: String,
@@ -41,6 +42,10 @@ pub mod ffi {
         started_at: String,
         process_start_ticks: u64,
         fd: i32,
+        remote_ip: String,
+        domain: String,
+        resolved_ip: String,
+        dns_ttl: u32,
     }
 
     struct EventBatch {
@@ -75,6 +80,8 @@ pub struct Socket {
     pub started_at: String,
     pub process_start_ticks: u64,
     pub owner_count: u32,
+    pub domain: Option<String>,
+    pub domain_evidence: Option<String>,
 }
 
 #[derive(Debug)]
@@ -86,6 +93,7 @@ pub struct SocketSnapshot {
 #[derive(Clone, Debug)]
 pub struct ConnectionEvent {
     pub timestamp: String,
+    pub timestamp_ms: u64,
     pub kind: String,
     pub source: String,
     pub direction: String,
@@ -103,6 +111,12 @@ pub struct ConnectionEvent {
     pub started_at: String,
     pub process_start_ticks: u64,
     pub fd: i32,
+    pub remote_ip: Option<String>,
+    pub domain: Option<String>,
+    pub resolved_ip: Option<String>,
+    pub dns_ttl: u32,
+    pub domain_evidence: Option<String>,
+    pub alert: Option<String>,
 }
 
 #[derive(Debug)]
@@ -134,6 +148,8 @@ pub fn collect() -> SocketSnapshot {
                 started_at: socket.started_at.to_string(),
                 process_start_ticks: socket.process_start_ticks,
                 owner_count: socket.owner_count,
+                domain: None,
+                domain_evidence: None,
             })
             .collect(),
         error: match snapshot.error.to_string() {
@@ -158,6 +174,7 @@ pub fn poll_events() -> EventBatch {
             .into_iter()
             .map(|event| ConnectionEvent {
                 timestamp: event.timestamp.to_string(),
+                timestamp_ms: event.timestamp_ms,
                 kind: event.kind.to_string(),
                 source: event.source.to_string(),
                 direction: event.direction.to_string(),
@@ -175,6 +192,24 @@ pub fn poll_events() -> EventBatch {
                 started_at: event.started_at.to_string(),
                 process_start_ticks: event.process_start_ticks,
                 fd: event.fd,
+                remote_ip: if event.remote_ip.is_empty() {
+                    None
+                } else {
+                    Some(event.remote_ip.to_string())
+                },
+                domain: if event.domain.is_empty() {
+                    None
+                } else {
+                    Some(event.domain.to_string())
+                },
+                resolved_ip: if event.resolved_ip.is_empty() {
+                    None
+                } else {
+                    Some(event.resolved_ip.to_string())
+                },
+                dns_ttl: event.dns_ttl,
+                domain_evidence: None,
+                alert: None,
             })
             .collect(),
         error: match batch.error.to_string() {

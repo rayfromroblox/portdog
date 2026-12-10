@@ -18,9 +18,9 @@ const SELECTED: Color = Color::Rgb(48, 48, 35);
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < 76 || area.height < 21 {
+    if area.width < 76 || area.height < 23 {
         frame.render_widget(
-            Paragraph::new("Resize the terminal to at least 76 columns by 21 rows.")
+            Paragraph::new("Resize the terminal to at least 76 columns by 23 rows.")
                 .style(Style::default().fg(PAPER).bg(Color::Black)),
             area,
         );
@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Constraint::Length(3),
         Constraint::Length(3),
         Constraint::Min(2),
-        Constraint::Length(11),
+        Constraint::Length(12),
         Constraint::Length(2),
     ])
     .split(area);
@@ -220,7 +220,8 @@ fn draw_table(
                     .style(Style::default().fg(protocol_color)),
                 Cell::from(identity).style(Style::default().fg(MUTED)),
                 Cell::from(socket.local.as_str()).style(Style::default().fg(TEAL)),
-                Cell::from(socket.remote.as_str()).style(Style::default().fg(AMBER)),
+                Cell::from(socket.domain.as_deref().unwrap_or(&socket.remote))
+                    .style(Style::default().fg(AMBER)),
                 Cell::from(socket.state.as_str()).style(Style::default().fg(GREEN)),
             ])
         }
@@ -237,12 +238,18 @@ fn draw_table(
                 "UDP" => AMBER,
                 _ => MUTED,
             };
+            let alert_marker = if event.alert.is_some() { "NEW " } else { "" };
+            let event_color = if event.alert.is_some() { AMBER } else { color };
             Row::new([
-                Cell::from(format!("  {} {}", event.protocol, event.kind))
-                    .style(Style::default().fg(color)),
+                Cell::from(format!(
+                    "  {}{} {}",
+                    alert_marker, event.protocol, event.kind
+                ))
+                .style(Style::default().fg(event_color)),
                 Cell::from(identity).style(Style::default().fg(MUTED)),
                 Cell::from(event.local.as_str()).style(Style::default().fg(TEAL)),
-                Cell::from(event.remote.as_str()).style(Style::default().fg(AMBER)),
+                Cell::from(event.domain.as_deref().unwrap_or(&event.remote))
+                    .style(Style::default().fg(AMBER)),
                 Cell::from(event.timestamp.as_str()).style(Style::default().fg(GREEN)),
             ])
         }
@@ -252,7 +259,7 @@ fn draw_table(
         "PROCESS / EVENT",
         "IDENTITY",
         "LOCAL / COUNT",
-        "REMOTE",
+        "REMOTE/NAME",
         "STATE / TIME",
     ])
     .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD));
@@ -354,7 +361,7 @@ fn draw_details(
                                     .filter(|path| !path.is_empty())
                             })
                             .unwrap_or("unavailable");
-                        vec![
+                        let mut lines = vec![
                             Line::from(Span::styled(
                                 "ADVANCED DETAILS",
                                 Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
@@ -378,8 +385,22 @@ fn draw_details(
                             )),
                             Line::from(format!("Event capture: {}", capture_status(app))),
                             Line::from(format!("Collector dropped: {}", app.dropped_events)),
-                            Line::from("Press Enter to collapse this process."),
-                        ]
+                        ];
+                        if app.alerts_limited || app.dns_mappings_limited {
+                            let mut limits = Vec::new();
+                            if app.alerts_limited {
+                                limits.push("first-seen tracking");
+                            }
+                            if app.dns_mappings_limited {
+                                limits.push("DNS evidence");
+                            }
+                            lines.push(Line::from(format!(
+                                "Tracking limit reached: {}",
+                                limits.join(", ")
+                            )));
+                        }
+                        lines.push(Line::from("Press Enter to collapse this process."));
+                        lines
                     } else {
                         vec![
                             Line::from(Span::styled(
@@ -456,7 +477,13 @@ fn draw_details(
                     socket.protocol, socket.family, socket.state, owner
                 )),
                 Line::from(format!("Local: {}", socket.local)),
-                Line::from(format!("Remote: {}", socket.remote)),
+                Line::from(format!(
+                    "Remote: {}",
+                    socket.domain.as_ref().map_or_else(
+                        || socket.remote.clone(),
+                        |domain| format!("{domain} ({})", socket.remote)
+                    )
+                )),
             ];
             if key.kind == GroupKind::Process {
                 lines.push(Line::from(format!("User ID: {}", uid_label(socket.uid))));
@@ -477,17 +504,28 @@ fn draw_details(
                     }
                 )));
             }
+            if let Some(evidence) = &socket.domain_evidence {
+                lines.push(Line::from(format!("Domain evidence: {evidence}")));
+            }
             lines
         }
         Some(VisibleRow::Event { group: key, index }) => {
             let group = find_group(groups, key);
             let event = group.events[*index];
             let context = if key.kind == GroupKind::Unattributed {
-                format!("Kernel context: PID {} {}", event.pid, event.process)
+                format!("Kernel PID {} {}", event.pid, event.process)
             } else {
                 format!("PID {} {}", event.pid, event.process)
             };
-            vec![
+            let remote = match (event.domain.as_deref(), event.resolved_ip.as_deref()) {
+                (Some(domain), Some(ip)) => {
+                    format!("DNS response: {domain} -> {ip} | server {}", event.remote)
+                }
+                (Some(domain), None) => format!("{domain} ({})", event.remote),
+                (None, Some(ip)) => format!("{} | DNS address: {ip}", event.remote),
+                (None, None) => event.remote.clone(),
+            };
+            let mut lines = vec![
                 Line::from(Span::styled(
                     "NETWORK EVENT",
                     Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
@@ -496,28 +534,33 @@ fn draw_details(
                     "{} | {} {} | {}",
                     event.timestamp, event.protocol, event.family, event.kind
                 )),
-                Line::from(format!("Context: {}", context)),
-                Line::from(format!(
-                    "User ID: {} | Parent: {}",
-                    uid_label(event.uid),
-                    parent_label(event.parent_pid, &event.parent_process)
-                )),
+                Line::from(format!("{} | UID {}", context, uid_label(event.uid))),
                 Line::from(format!(
                     "Direction: {} | State: {}",
                     event.direction, event.state
                 )),
                 Line::from(format!("Local: {}", event.local)),
-                Line::from(format!("Remote: {}", event.remote)),
-                Line::from(format!(
-                    "Source: {}{}",
-                    event.source,
-                    if event.fd >= 0 {
-                        format!(" | FD {}", event.fd)
-                    } else {
-                        String::new()
-                    }
-                )),
-            ]
+                Line::from(format!("Remote: {remote}")),
+            ];
+            if let Some(evidence) = &event.domain_evidence {
+                lines.push(Line::from(format!("Evidence: {evidence}")));
+            }
+            if let Some(alert) = &event.alert {
+                lines.push(Line::from(format!("First-seen alert: {alert}")));
+                lines.push(Line::from(
+                    "First seen in this session; not a maliciousness verdict.",
+                ));
+            }
+            lines.push(Line::from(format!(
+                "Source: {}{}",
+                event.source,
+                if event.fd >= 0 {
+                    format!(" | FD {}", event.fd)
+                } else {
+                    String::new()
+                }
+            )));
+            lines
         }
         None => vec![
             Line::from(Span::styled(
