@@ -1,12 +1,12 @@
 pkgname=portdog
-pkgver=0.1.0
-pkgrel=6
-pkgdesc='Local read-only Linux network socket TUI'
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Local read-only Linux network activity TUI'
 arch=('x86_64')
 url='https://github.com/rayfromroblox/portdog'
 license=()
-depends=('glibc' 'gcc-libs')
-makedepends=('cargo')
+depends=('glibc' 'gcc-libs' 'libbpf')
+makedepends=('cargo' 'clang' 'libbpf')
 options=('!lto' '!debug')
 source=()
 sha256sums=()

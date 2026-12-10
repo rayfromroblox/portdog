@@ -17,10 +17,34 @@ pub mod ffi {
         error: String,
     }
 
+    struct ConnectionEvent {
+        timestamp: String,
+        kind: String,
+        source: String,
+        direction: String,
+        protocol: String,
+        family: String,
+        local: String,
+        remote: String,
+        state: String,
+        pid: u32,
+        process: String,
+        fd: i32,
+    }
+
+    struct EventBatch {
+        events: Vec<ConnectionEvent>,
+        error: String,
+        coverage: String,
+        dropped: u64,
+    }
+
     unsafe extern "C++" {
         include!("portdog/collector.hpp");
 
         fn collect_sockets() -> Snapshot;
+        fn start_event_capture() -> String;
+        fn poll_event_capture() -> EventBatch;
     }
 }
 
@@ -41,6 +65,30 @@ pub struct Socket {
 pub struct SocketSnapshot {
     pub sockets: Vec<Socket>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectionEvent {
+    pub timestamp: String,
+    pub kind: String,
+    pub source: String,
+    pub direction: String,
+    pub protocol: String,
+    pub family: String,
+    pub local: String,
+    pub remote: String,
+    pub state: String,
+    pub pid: u32,
+    pub process: String,
+    pub fd: i32,
+}
+
+#[derive(Debug)]
+pub struct EventBatch {
+    pub events: Vec<ConnectionEvent>,
+    pub error: Option<String>,
+    pub coverage: Option<String>,
+    pub dropped: u64,
 }
 
 pub fn collect() -> SocketSnapshot {
@@ -65,6 +113,46 @@ pub fn collect() -> SocketSnapshot {
             message if message.is_empty() => None,
             message => Some(message),
         },
+    }
+}
+
+pub fn start_event_capture() -> Option<String> {
+    match ffi::start_event_capture().to_string() {
+        message if message.is_empty() => None,
+        message => Some(message),
+    }
+}
+
+pub fn poll_events() -> EventBatch {
+    let batch = ffi::poll_event_capture();
+    EventBatch {
+        events: batch
+            .events
+            .into_iter()
+            .map(|event| ConnectionEvent {
+                timestamp: event.timestamp.to_string(),
+                kind: event.kind.to_string(),
+                source: event.source.to_string(),
+                direction: event.direction.to_string(),
+                protocol: event.protocol.to_string(),
+                family: event.family.to_string(),
+                local: event.local.to_string(),
+                remote: event.remote.to_string(),
+                state: event.state.to_string(),
+                pid: event.pid,
+                process: event.process.to_string(),
+                fd: event.fd,
+            })
+            .collect(),
+        error: match batch.error.to_string() {
+            message if message.is_empty() => None,
+            message => Some(message),
+        },
+        coverage: match batch.coverage.to_string() {
+            message if message.is_empty() => None,
+            message => Some(message),
+        },
+        dropped: batch.dropped,
     }
 }
 

@@ -1,8 +1,8 @@
 # Portdog
 
-Portdog is a local, read-only terminal app for seeing current network sockets and the processes that own them.
+Portdog is a local, read-only terminal app for inspecting current network sockets and recent network events by process.
 
-It shows TCP and UDP endpoints, groups sockets by process, and refreshes about every 500 ms. Press `Enter` on a process to inspect its sockets, state, and executable path when available. Portdog does not alter network traffic or send telemetry.
+It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Its event timeline records connection attempts, send requests, socket close requests, DNS queries and answers, and supported TCP state changes. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
 
 ## Install and run
 
@@ -26,11 +26,13 @@ After installation, run Portdog from any terminal:
 portdog
 ```
 
-The private preview currently contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user; Basic mode shows process details that your account can read.
+The private preview currently contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user to inspect sockets your account can read. Linux event capture needs root or the `CAP_BPF` and `CAP_PERFMON` capabilities; run `sudo portdog` to enable the full system timeline. The TUI reports when event capture is unavailable.
 
 ## Run from source
 
-Requirements: Rust 1.88 or newer and a C++17 compiler.
+Requirements: Rust 1.88 or newer, a C++17 compiler, Clang, and libbpf development files.
+
+On Arch Linux, install the native build dependencies with `sudo pacman -S clang libbpf`. On Debian or Ubuntu, use `sudo apt install clang libbpf-dev`. Event capture still requires root or the relevant capabilities at runtime.
 
 ```sh
 cargo run
@@ -54,4 +56,4 @@ The flag only affects compilation. After building, run `./target/debug/portdog` 
 
 ## Current limits
 
-Portdog reads current socket snapshots. Connections that start and end between refreshes can be missed. This build does not keep history, map domains, raise alerts, generate reports, or support Windows and macOS.
+The event list keeps the most recent 2,000 observations for the current run. Kernel tracepoint availability varies, and current socket snapshots can miss connections that start and end between refreshes. Domain-to-connection correlation, alerts, reports, Windows, and macOS support are planned for later increments.

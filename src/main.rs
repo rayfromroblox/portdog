@@ -28,6 +28,7 @@ fn main() -> io::Result<()> {
 
 fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> io::Result<()> {
     loop {
+        app.poll_event_capture();
         terminal.draw(|frame| ui::draw(frame, app))?;
         if app.loading {
             app.refresh();

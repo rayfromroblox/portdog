@@ -1,12 +1,23 @@
 #include "portdog/collector.hpp"
+#include "portdog/events.h"
+#include "portdog_events.bpf.h"
 
 #include <arpa/inet.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
 #include <charconv>
+#include <cerrno>
+#include <chrono>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -105,11 +116,7 @@ std::string endpoint(const std::string& value, bool ipv6) {
   return std::string(address) + ":" + port_text;
 }
 
-std::string tcp_state(const std::string& value) {
-  unsigned int state = 0;
-  if (!parse_number(value, state, 16)) {
-    return "?";
-  }
+std::string tcp_state_name(unsigned int state) {
   switch (state) {
     case 0x01: return "ESTABLISHED";
     case 0x02: return "SYN_SENT";
@@ -124,6 +131,14 @@ std::string tcp_state(const std::string& value) {
     case 0x0b: return "CLOSING";
     default: return "UNKNOWN";
   }
+}
+
+std::string tcp_state(const std::string& value) {
+  unsigned int state = 0;
+  if (!parse_number(value, state, 16)) {
+    return "?";
+  }
+  return tcp_state_name(state);
 }
 
 bool read_table(const char* path,
@@ -199,7 +214,6 @@ std::unordered_map<std::uint64_t, Owner> find_owners() {
     if (name.empty()) {
       name = "unknown process";
     }
-
     std::error_code fd_error;
     std::filesystem::directory_iterator fd_it(process_entry.path() / "fd", fd_error);
     while (!fd_error && fd_it != end) {
@@ -234,6 +248,188 @@ std::unordered_map<std::uint64_t, Owner> find_owners() {
     proc_error.clear();
   }
   return owners;
+}
+
+struct EventMonitor {
+  bool attempted = false;
+  std::string error;
+  std::string coverage;
+  bpf_object* object = nullptr;
+  ring_buffer* ring = nullptr;
+  int lost_map_fd = -1;
+  bool tcp_state_attached = false;
+  std::uint64_t local_dropped = 0;
+  std::vector<bpf_link*> links;
+  std::vector<portdog_event> pending;
+
+  ~EventMonitor() {
+    if (ring != nullptr) {
+      ring_buffer__free(ring);
+    }
+    for (auto* link : links) {
+      bpf_link__destroy(link);
+    }
+    if (object != nullptr) {
+      bpf_object__close(object);
+    }
+  }
+};
+
+int discard_libbpf_logs(enum libbpf_print_level, const char*, va_list) {
+  return 0;
+}
+
+EventMonitor& event_monitor() {
+  static EventMonitor monitor;
+  return monitor;
+}
+
+int receive_event(void* context, void* data, std::size_t size) {
+  auto* monitor = static_cast<EventMonitor*>(context);
+  if (size != sizeof(portdog_event) || monitor->pending.size() >= 4096) {
+    ++monitor->local_dropped;
+    return 0;
+  }
+  monitor->pending.push_back(*static_cast<const portdog_event*>(data));
+  return 0;
+}
+
+void close_event_capture(EventMonitor& monitor) {
+  if (monitor.ring != nullptr) {
+    ring_buffer__free(monitor.ring);
+    monitor.ring = nullptr;
+  }
+  for (auto* link : monitor.links) {
+    bpf_link__destroy(link);
+  }
+  monitor.links.clear();
+  if (monitor.object != nullptr) {
+    bpf_object__close(monitor.object);
+    monitor.object = nullptr;
+  }
+  monitor.lost_map_fd = -1;
+  monitor.tcp_state_attached = false;
+}
+
+std::string bpf_error_message(long code) {
+  return std::strerror(code < 0 ? -code : code);
+}
+
+std::int64_t monotonic_to_epoch_offset_ms() {
+  timespec monotonic = {};
+  timespec realtime = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &monotonic) != 0 ||
+      clock_gettime(CLOCK_REALTIME, &realtime) != 0) {
+    return 0;
+  }
+  const auto monotonic_ms = static_cast<std::int64_t>(monotonic.tv_sec) * 1000 +
+                            monotonic.tv_nsec / 1000000;
+  const auto realtime_ms = static_cast<std::int64_t>(realtime.tv_sec) * 1000 +
+                           realtime.tv_nsec / 1000000;
+  return realtime_ms - monotonic_ms;
+}
+
+std::string format_event_time(std::uint64_t timestamp_ns, std::int64_t epoch_offset_ms) {
+  const auto epoch_ms = static_cast<std::int64_t>(timestamp_ns / 1000000) + epoch_offset_ms;
+  const auto seconds = static_cast<std::time_t>(epoch_ms / 1000);
+  std::tm local = {};
+  if (localtime_r(&seconds, &local) == nullptr) {
+    return "unknown time";
+  }
+  char formatted[32] = {};
+  if (std::strftime(formatted, sizeof(formatted), "%Y-%m-%d %H:%M:%S", &local) == 0) {
+    return "unknown time";
+  }
+  char result[48] = {};
+  std::snprintf(result, sizeof(result), "%s.%03lld", formatted,
+                static_cast<long long>(epoch_ms % 1000));
+  return result;
+}
+
+std::string protocol_name(std::uint16_t protocol) {
+  switch (protocol) {
+    case 6: return "TCP";
+    case 17: return "UDP";
+    case 132: return "SCTP";
+    case 0: return "unknown";
+    default: return "protocol " + std::to_string(protocol);
+  }
+}
+
+std::string format_event_ip(const std::uint8_t* bytes, bool ipv6) {
+  char address[INET6_ADDRSTRLEN] = {};
+  if (inet_ntop(ipv6 ? AF_INET6 : AF_INET, bytes, address, sizeof(address)) == nullptr) {
+    return "?";
+  }
+  return address;
+}
+
+std::string format_event_address(const std::uint8_t* bytes, bool ipv6, std::uint16_t port) {
+  const std::size_t byte_count = ipv6 ? 16 : 4;
+  bool all_zero = true;
+  for (std::size_t i = 0; i < byte_count; ++i) {
+    all_zero = all_zero && bytes[i] == 0;
+  }
+  if (port == 0 && all_zero) {
+    return "*";
+  }
+
+  const auto address = format_event_ip(bytes, ipv6);
+  if (ipv6) {
+    return "[" + address + "]:" + std::to_string(port);
+  }
+  return address + ":" + std::to_string(port);
+}
+
+std::string event_kind(std::uint32_t kind) {
+  switch (kind) {
+    case PORTDOG_EVENT_CONNECT: return "CONNECT ATTEMPT";
+    case PORTDOG_EVENT_SENDTO: return "SENDTO";
+    case PORTDOG_EVENT_TCP_STATE: return "TCP STATE";
+    case PORTDOG_EVENT_CLOSE: return "SOCKET CLOSE REQUEST";
+    case PORTDOG_EVENT_DNS_QUERY: return "DNS QUERY";
+    case PORTDOG_EVENT_DNS_ANSWER: return "DNS ANSWER";
+    default: return "NETWORK EVENT";
+  }
+}
+
+std::string event_state(const portdog_event& event) {
+  if (event.kind == PORTDOG_EVENT_TCP_STATE) {
+    return tcp_state_name(event.old_state) + " -> " + tcp_state_name(event.new_state);
+  }
+  if (event.kind == PORTDOG_EVENT_CONNECT) {
+    return "attempt";
+  }
+  if (event.kind == PORTDOG_EVENT_SENDTO) {
+    return "send attempt";
+  }
+  if (event.kind == PORTDOG_EVENT_CLOSE) {
+    return "close requested";
+  }
+  if (event.kind == PORTDOG_EVENT_DNS_QUERY) {
+    return "DNS query observed";
+  }
+  if (event.kind == PORTDOG_EVENT_DNS_ANSWER) {
+    return "DNS answer observed";
+  }
+  return "observed";
+}
+
+std::string event_direction(const portdog_event& event) {
+  if (event.kind == PORTDOG_EVENT_CONNECT || event.kind == PORTDOG_EVENT_SENDTO ||
+      event.kind == PORTDOG_EVENT_DNS_QUERY) {
+    return "egress";
+  }
+  if (event.kind == PORTDOG_EVENT_TCP_STATE && event.new_state == 0x02) {
+    return "egress";
+  }
+  if (event.kind == PORTDOG_EVENT_TCP_STATE && event.new_state == 0x03) {
+    return "ingress";
+  }
+  if (event.kind == PORTDOG_EVENT_DNS_ANSWER) {
+    return "ingress";
+  }
+  return "unknown";
 }
 
 }  // namespace
@@ -277,6 +473,181 @@ Snapshot collect_sockets() {
   }
 
   return snapshot;
+}
+
+rust::String start_event_capture() {
+  auto& monitor = event_monitor();
+  if (monitor.attempted) {
+    return rust::String(monitor.error);
+  }
+  monitor.attempted = true;
+
+  libbpf_set_print(discard_libbpf_logs);
+  bpf_object_open_opts options = {};
+  options.sz = sizeof(options);
+  monitor.object = bpf_object__open_mem(PORTDOG_BPF_OBJECT, PORTDOG_BPF_OBJECT_SIZE, &options);
+  const long open_error = libbpf_get_error(monitor.object);
+  if (open_error != 0 || monitor.object == nullptr) {
+    monitor.object = nullptr;
+    monitor.error = "Could not open the Linux event collector: " + bpf_error_message(open_error);
+    return rust::String(monitor.error);
+  }
+
+  const int load_error = bpf_object__load(monitor.object);
+  if (load_error != 0) {
+    if (load_error == -EPERM || load_error == -EACCES) {
+      monitor.error = "Linux event capture needs root or CAP_BPF and CAP_PERFMON: " +
+                      bpf_error_message(load_error);
+    } else {
+      monitor.error = "Could not load Linux event programs: " + bpf_error_message(load_error);
+    }
+    close_event_capture(monitor);
+    return rust::String(monitor.error);
+  }
+
+  auto* events_map = bpf_object__find_map_by_name(monitor.object, "events");
+  auto* lost_map = bpf_object__find_map_by_name(monitor.object, "events_lost");
+  if (events_map == nullptr || lost_map == nullptr) {
+    monitor.error = "Linux event collector is missing its ring buffer maps.";
+    close_event_capture(monitor);
+    return rust::String(monitor.error);
+  }
+
+  monitor.lost_map_fd = bpf_map__fd(lost_map);
+  monitor.ring = ring_buffer__new(
+      bpf_map__fd(events_map), receive_event, &monitor, nullptr);
+  const long ring_error = libbpf_get_error(monitor.ring);
+  if (ring_error != 0 || monitor.ring == nullptr) {
+    monitor.ring = nullptr;
+    monitor.error = "Could not create the Linux event buffer: " + bpf_error_message(ring_error);
+    close_event_capture(monitor);
+    return rust::String(monitor.error);
+  }
+
+  std::unordered_set<std::string> attached;
+  for (bpf_program* program = nullptr;
+       (program = bpf_object__next_program(monitor.object, program)) != nullptr;) {
+    const char* raw_section = bpf_program__section_name(program);
+    if (raw_section == nullptr) {
+      continue;
+    }
+    const std::string_view section(raw_section);
+    constexpr std::string_view prefix("tracepoint/");
+    if (section.compare(0, prefix.size(), prefix) != 0) {
+      continue;
+    }
+    const auto separator = section.find('/', prefix.size());
+    if (separator == std::string_view::npos) {
+      continue;
+    }
+
+    const auto category = std::string(section.substr(prefix.size(), separator - prefix.size()));
+    const auto event = std::string(section.substr(separator + 1));
+    bpf_link* link = bpf_program__attach_tracepoint(program, category.c_str(), event.c_str());
+    const long attach_error = libbpf_get_error(link);
+    if (attach_error != 0 || link == nullptr) {
+      if (std::string_view(bpf_program__name(program)) == "on_tcp_state") {
+        continue;
+      }
+      monitor.error = "Could not attach Linux event source " + category + ":" + event +
+                      ": " + bpf_error_message(attach_error);
+      close_event_capture(monitor);
+      return rust::String(monitor.error);
+    }
+    monitor.links.push_back(link);
+    attached.insert(bpf_program__name(program));
+    if (std::string_view(bpf_program__name(program)) == "on_tcp_state") {
+      monitor.tcp_state_attached = true;
+    }
+  }
+
+  constexpr const char* required_programs[] = {
+      "on_socket", "on_socket_result", "on_connect", "on_sendto", "on_recvfrom",
+      "on_recvfrom_result", "on_close"};
+  for (const auto* program : required_programs) {
+    if (attached.find(program) == attached.end()) {
+      monitor.error = std::string("Linux event collector could not attach ") + program + ".";
+      close_event_capture(monitor);
+      return rust::String(monitor.error);
+    }
+  }
+
+  monitor.coverage = monitor.tcp_state_attached
+                         ? "Connect, sendto, DNS, close requests, and TCP state events are active."
+                         : "Connect, sendto, DNS, and close request events are active; TCP state events are unavailable on this kernel.";
+  return rust::String("");
+}
+
+EventBatch poll_event_capture() {
+  auto& monitor = event_monitor();
+  EventBatch batch;
+  batch.error = rust::String(monitor.error);
+  batch.coverage = rust::String(monitor.coverage);
+
+  if (monitor.ring == nullptr) {
+    return batch;
+  }
+
+  const int poll_result = ring_buffer__poll(monitor.ring, 0);
+  if (poll_result < 0 && poll_result != -EINTR) {
+    monitor.error = "Linux event capture stopped: " + bpf_error_message(poll_result);
+    batch.error = rust::String(monitor.error);
+  }
+
+  __u32 lost_key = 0;
+  __u64 kernel_dropped = 0;
+  if (monitor.lost_map_fd >= 0) {
+    bpf_map_lookup_elem(monitor.lost_map_fd, &lost_key, &kernel_dropped);
+  }
+  batch.dropped = kernel_dropped + monitor.local_dropped;
+
+  const auto epoch_offset_ms = monotonic_to_epoch_offset_ms();
+  for (const auto& observed : monitor.pending) {
+    ConnectionEvent event;
+    event.timestamp = rust::String(format_event_time(observed.timestamp_ns, epoch_offset_ms));
+    event.kind = rust::String(event_kind(observed.kind));
+    event.source = rust::String(observed.kind == PORTDOG_EVENT_TCP_STATE
+                                    ? "sock:inet_sock_set_state"
+                                    : observed.kind == PORTDOG_EVENT_CONNECT
+                                          ? "sys_enter_connect"
+                                          : observed.kind == PORTDOG_EVENT_SENDTO
+                                                ? "sys_enter_sendto"
+                                                : observed.kind == PORTDOG_EVENT_DNS_QUERY
+                                                      ? "sys_enter_sendto (DNS)"
+                                                      : observed.kind == PORTDOG_EVENT_DNS_ANSWER
+                                                            ? "sys_exit_recvfrom (DNS)"
+                                                : "sys_enter_close");
+    event.direction = rust::String(event_direction(observed));
+    event.protocol = rust::String(protocol_name(observed.protocol));
+    event.family = rust::String(observed.family == AF_INET
+                                    ? "IPv4"
+                                    : observed.family == AF_INET6 ? "IPv6" : "unknown");
+    const bool kernel_state = observed.kind == PORTDOG_EVENT_TCP_STATE;
+    event.local = rust::String(kernel_state
+                                   ? format_event_address(observed.local, observed.family == AF_INET6,
+                                                          observed.local_port)
+                                   : "unknown");
+    event.remote = rust::String(format_event_address(observed.remote,
+                                                      observed.family == AF_INET6,
+                                                      observed.remote_port));
+    event.state = rust::String(event_state(observed));
+    event.pid = observed.pid;
+    event.fd = observed.fd;
+
+    const auto comm_length = strnlen(observed.comm, sizeof(observed.comm));
+    std::string process(observed.comm, comm_length);
+    if (observed.pid != 0) {
+      if (process.empty()) {
+        std::ifstream comm(std::filesystem::path("/proc") /
+                           std::to_string(observed.pid) / "comm");
+        std::getline(comm, process);
+      }
+    }
+    event.process = rust::String(process.empty() ? "unknown process" : process);
+    batch.events.push_back(std::move(event));
+  }
+  monitor.pending.clear();
+  return batch;
 }
 
 }  // namespace portdog

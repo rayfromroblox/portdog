@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
-use crate::collector::{self, Socket};
+use crate::collector::{self, ConnectionEvent, Socket};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ProtocolFilter {
@@ -29,12 +29,14 @@ pub struct GroupKey {
 pub struct ProcessGroup<'a> {
     pub key: GroupKey,
     pub sockets: Vec<&'a Socket>,
+    pub events: Vec<&'a ConnectionEvent>,
 }
 
 #[derive(Clone, Debug)]
 pub enum VisibleRow {
     Group(GroupKey),
     Socket { group: GroupKey, index: usize },
+    Event { group: GroupKey, index: usize },
 }
 
 pub struct App {
@@ -44,11 +46,16 @@ pub struct App {
     pub expanded: HashSet<GroupKey>,
     pub selected: usize,
     pub loading: bool,
+    pub events: VecDeque<ConnectionEvent>,
+    pub event_capture_error: Option<String>,
+    pub event_coverage: Option<String>,
+    pub dropped_events: u64,
     refreshed_at: Instant,
 }
 
 impl App {
     pub fn new() -> Self {
+        let event_capture_error = collector::start_event_capture();
         let app = Self {
             sockets: Vec::new(),
             error: None,
@@ -56,6 +63,10 @@ impl App {
             expanded: HashSet::new(),
             selected: 0,
             loading: true,
+            events: VecDeque::new(),
+            event_capture_error,
+            event_coverage: None,
+            dropped_events: 0,
             refreshed_at: Instant::now(),
         };
         app
@@ -83,8 +94,25 @@ impl App {
         self.loading = true;
     }
 
+    pub fn poll_event_capture(&mut self) {
+        let batch = collector::poll_events();
+        if let Some(error) = batch.error {
+            self.event_capture_error = Some(error);
+        }
+        if let Some(coverage) = batch.coverage {
+            self.event_coverage = Some(coverage);
+        }
+        self.dropped_events = batch.dropped;
+        for event in batch.events {
+            self.events.push_back(event);
+        }
+        while self.events.len() > 2_000 {
+            self.events.pop_front();
+        }
+    }
+
     pub fn groups(&self) -> Vec<ProcessGroup<'_>> {
-        let mut grouped = BTreeMap::<GroupKey, Vec<&Socket>>::new();
+        let mut grouped = BTreeMap::<GroupKey, (Vec<&Socket>, Vec<&ConnectionEvent>)>::new();
         for socket in &self.sockets {
             if !self.matches_filter(socket) {
                 continue;
@@ -92,12 +120,24 @@ impl App {
             grouped
                 .entry(Self::group_key(socket))
                 .or_default()
+                .0
                 .push(socket);
+        }
+
+        for event in &self.events {
+            if !self.matches_event(event) {
+                continue;
+            }
+            grouped
+                .entry(Self::event_group_key(event))
+                .or_default()
+                .1
+                .push(event);
         }
 
         grouped
             .into_iter()
-            .map(|(key, mut sockets)| {
+            .map(|(key, (mut sockets, mut events))| {
                 sockets.sort_by(|left, right| {
                     (
                         &left.protocol,
@@ -114,7 +154,12 @@ impl App {
                             &right.state,
                         ))
                 });
-                ProcessGroup { key, sockets }
+                events.sort_by(|left, right| left.timestamp.cmp(&right.timestamp));
+                ProcessGroup {
+                    key,
+                    sockets,
+                    events,
+                }
             })
             .collect()
     }
@@ -127,6 +172,10 @@ impl App {
             rows.push(VisibleRow::Group(key.clone()));
             if self.expanded.contains(&key) {
                 rows.extend((0..group.sockets.len()).map(|index| VisibleRow::Socket {
+                    group: key.clone(),
+                    index,
+                }));
+                rows.extend((0..group.events.len()).map(|index| VisibleRow::Event {
                     group: key.clone(),
                     index,
                 }));
@@ -188,11 +237,26 @@ impl App {
             .count()
     }
 
+    pub fn event_count(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| self.matches_event(event))
+            .count()
+    }
+
     fn matches_filter(&self, socket: &Socket) -> bool {
         match self.filter {
             ProtocolFilter::All => true,
             ProtocolFilter::Tcp => socket.protocol == "TCP",
             ProtocolFilter::Udp => socket.protocol == "UDP",
+        }
+    }
+
+    fn matches_event(&self, event: &ConnectionEvent) -> bool {
+        match self.filter {
+            ProtocolFilter::All => true,
+            ProtocolFilter::Tcp => event.protocol == "TCP",
+            ProtocolFilter::Udp => event.protocol == "UDP",
         }
     }
 
@@ -214,6 +278,22 @@ impl App {
                 kind: GroupKind::Process,
                 pid: socket.pid,
                 name: socket.process.clone(),
+            }
+        }
+    }
+
+    fn event_group_key(event: &ConnectionEvent) -> GroupKey {
+        if event.kind == "TCP STATE" || event.pid == 0 {
+            GroupKey {
+                kind: GroupKind::Unattributed,
+                pid: 0,
+                name: "Kernel events".to_owned(),
+            }
+        } else {
+            GroupKey {
+                kind: GroupKind::Process,
+                pid: event.pid,
+                name: event.process.clone(),
             }
         }
     }
