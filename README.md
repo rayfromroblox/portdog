@@ -8,9 +8,19 @@ The Linux TUI groups current TCP and UDP sockets by process where ownership is r
 
 The first Linux target is Arch, followed by Debian. Windows and macOS support will come later.
 
-## Build requirements
+## Download and run
 
-Rust 1.88 or newer and a C++17 compiler.
+The intended user flow is to download a ready-to-use package for a supported Linux distribution, install it once, then run Portdog from any terminal:
+
+```sh
+portdog
+```
+
+The installed package puts `portdog` on `PATH`; users won't need Rust, a C++ compiler, or a source checkout. The repository is still private, so downloadable release packages aren't available yet.
+
+## Development
+
+Building from source requires Rust 1.88 or newer and a C++17 compiler.
 
 ## Run from source
 
@@ -30,31 +40,30 @@ This flag only affects compilation. After a successful build, run `./target/debu
 
 Portdog starts on Inspection. Use `Enter` to expand or collapse a process, `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
 
-## Packages and releases
+## Local package builds
 
-There are no prebuilt GitHub release downloads yet. These recipes build packages from the current checkout.
+These commands build packages from the checkout for maintainers to verify. They aren't the end-user download flow.
 
 ### Arch
 
-Build and install the local package from the repository:
+Build the local Arch package from the repository:
 
 ```sh
 cd packaging/arch
-makepkg -si
+makepkg
 ```
 
 This `PKGBUILD` works from this checkout; it is not an AUR submission.
 
 ### Debian
 
-Build a local `.deb` with `dpkg-deb`, then install it:
+Build a local `.deb` with `dpkg-deb`:
 
 ```sh
 ./packaging/debian/build-deb.sh
-sudo apt install ./target/packages/portdog_*.deb
 ```
 
-If `target/packages` contains older builds, install the exact `.deb` filename printed by the builder. After installation, run `portdog` as your normal user. The Debian builder uses a local maintainer placeholder for private testing; choose the public license and maintainer details before distributing packages.
+The builder writes the package under `target/packages/` and uses a local maintainer placeholder for private testing. Choose the public license and maintainer details before distributing packages.
 
 ## Current limits
 
