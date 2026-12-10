@@ -18,9 +18,9 @@ const SELECTED: Color = Color::Rgb(48, 48, 35);
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < 76 || area.height < 20 {
+    if area.width < 76 || area.height < 21 {
         frame.render_widget(
-            Paragraph::new("Resize the terminal to at least 76 columns by 20 rows.")
+            Paragraph::new("Resize the terminal to at least 76 columns by 21 rows.")
                 .style(Style::default().fg(PAPER).bg(Color::Black)),
             area,
         );
@@ -36,7 +36,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Constraint::Length(3),
         Constraint::Length(3),
         Constraint::Min(2),
-        Constraint::Length(10),
+        Constraint::Length(11),
         Constraint::Length(2),
     ])
     .split(area);
@@ -314,69 +314,87 @@ fn draw_details(
             let group = find_group(groups, key);
             match key.kind {
                 GroupKind::Process => {
-                    let socket = group.sockets.first();
-                    let event = group.events.first();
-                    let uid = socket
-                        .map(|socket| socket.uid)
-                        .filter(|uid| *uid != u32::MAX)
-                        .or_else(|| event.map(|event| event.uid))
-                        .unwrap_or(u32::MAX);
-                    let parent_pid = socket
-                        .map(|socket| socket.parent_pid)
-                        .filter(|pid| *pid != 0)
-                        .or_else(|| event.map(|event| event.parent_pid))
-                        .unwrap_or(0);
-                    let parent_process = socket
-                        .map(|socket| socket.parent_process.as_str())
-                        .filter(|name| !name.is_empty())
-                        .or_else(|| {
-                            event
-                                .map(|event| event.parent_process.as_str())
-                                .filter(|name| !name.is_empty())
-                        })
-                        .unwrap_or("");
-                    let started_at = socket
-                        .map(|socket| socket.started_at.as_str())
-                        .filter(|value| !value.is_empty())
-                        .or_else(|| {
-                            event
-                                .map(|event| event.started_at.as_str())
-                                .filter(|value| !value.is_empty())
-                        })
-                        .unwrap_or("unavailable");
-                    let executable = socket
-                        .map(|socket| socket.executable.as_str())
-                        .filter(|path| !path.is_empty())
-                        .or_else(|| {
-                            event
-                                .map(|event| event.executable.as_str())
-                                .filter(|path| !path.is_empty())
-                        })
-                        .unwrap_or("unavailable");
-                    vec![
-                        Line::from(Span::styled(
-                            "PROCESS",
-                            Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
-                        )),
-                        Line::from(format!("{} | PID {}", key.name, key.pid)),
-                        Line::from(format!("User ID: {}", uid_label(uid))),
-                        Line::from(format!(
-                            "Parent: {}",
-                            parent_label(parent_pid, parent_process)
-                        )),
-                        Line::from(format!("Started: {}", started_label(started_at))),
-                        Line::from(format!("Executable: {}", executable)),
-                        Line::from(format!(
-                            "{} current sockets | {} recent events",
-                            group.sockets.len(),
-                            group.events.len()
-                        )),
-                        Line::from(if app.expanded.contains(key) {
-                            "Press Enter to collapse this process."
-                        } else {
-                            "Press Enter to expand this process."
-                        }),
-                    ]
+                    if app.expanded.contains(key) {
+                        let socket = group.sockets.first();
+                        let event = group.events.first();
+                        let uid = socket
+                            .map(|socket| socket.uid)
+                            .filter(|uid| *uid != u32::MAX)
+                            .or_else(|| event.map(|event| event.uid))
+                            .unwrap_or(u32::MAX);
+                        let parent_pid = socket
+                            .map(|socket| socket.parent_pid)
+                            .filter(|pid| *pid != 0)
+                            .or_else(|| event.map(|event| event.parent_pid))
+                            .unwrap_or(0);
+                        let parent_process = socket
+                            .map(|socket| socket.parent_process.as_str())
+                            .filter(|name| !name.is_empty())
+                            .or_else(|| {
+                                event
+                                    .map(|event| event.parent_process.as_str())
+                                    .filter(|name| !name.is_empty())
+                            })
+                            .unwrap_or("");
+                        let started_at = socket
+                            .map(|socket| socket.started_at.as_str())
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| {
+                                event
+                                    .map(|event| event.started_at.as_str())
+                                    .filter(|value| !value.is_empty())
+                            })
+                            .unwrap_or("unavailable");
+                        let executable = socket
+                            .map(|socket| socket.executable.as_str())
+                            .filter(|path| !path.is_empty())
+                            .or_else(|| {
+                                event
+                                    .map(|event| event.executable.as_str())
+                                    .filter(|path| !path.is_empty())
+                            })
+                            .unwrap_or("unavailable");
+                        vec![
+                            Line::from(Span::styled(
+                                "ADVANCED DETAILS",
+                                Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!(
+                                "{} | PID {} | UID {}",
+                                key.name,
+                                key.pid,
+                                uid_label(uid)
+                            )),
+                            Line::from(format!(
+                                "Parent: {}",
+                                parent_label(parent_pid, parent_process)
+                            )),
+                            Line::from(format!("Started: {}", started_label(started_at))),
+                            Line::from(format!("Executable: {}", executable)),
+                            Line::from(format!(
+                                "{} current sockets | {} recent events",
+                                group.sockets.len(),
+                                group.events.len()
+                            )),
+                            Line::from(format!("Event capture: {}", capture_status(app))),
+                            Line::from(format!("Collector dropped: {}", app.dropped_events)),
+                            Line::from("Press Enter to collapse this process."),
+                        ]
+                    } else {
+                        vec![
+                            Line::from(Span::styled(
+                                "PROCESS",
+                                Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!("{} | PID {}", key.name, key.pid)),
+                            Line::from(format!(
+                                "{} current sockets | {} recent events",
+                                group.sockets.len(),
+                                group.events.len()
+                            )),
+                            Line::from("Press Enter to expand for Advanced Details."),
+                        ]
+                    }
                 }
                 GroupKind::Shared => vec![
                     Line::from(Span::styled(

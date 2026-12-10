@@ -2,7 +2,7 @@
 
 Portdog is a local, read-only terminal app for inspecting current network sockets and recent network events by process.
 
-It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Process details include the user ID, parent process, start time, and executable when available. Press `Enter` on a process to expand its current sockets and recent events. Its event timeline records connection attempts, send requests, socket close requests, DNS queries and answers, and supported TCP state changes. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
+It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Press `Enter` on a process to expand its current sockets, recent events, and an Advanced Details section. That section includes the user ID, parent process, start time, executable, and event-capture status when available. Its event timeline records connection attempts, send requests, socket close requests, DNS queries and answers, and supported TCP state changes. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
 
 ## Install and run
 
@@ -26,7 +26,7 @@ After installation, run Portdog from any terminal:
 portdog
 ```
 
-The private preview currently contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user to inspect sockets your account can read. Linux event capture needs root or the `CAP_BPF` and `CAP_PERFMON` capabilities; run `sudo portdog` to enable the full system timeline. The TUI reports when event capture is unavailable.
+The private preview currently contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user to inspect sockets your account can read. Linux event capture needs root or the `CAP_BPF` and `CAP_PERFMON` capabilities; run `sudo portdog` to enable the full system timeline. Each process's Advanced Details section reports when capture needs permission or drops events.
 
 ## Run from source
 
