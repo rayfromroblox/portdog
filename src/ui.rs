@@ -18,9 +18,9 @@ const SELECTED: Color = Color::Rgb(48, 48, 35);
 
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < 76 || area.height < 19 {
+    if area.width < 76 || area.height < 20 {
         frame.render_widget(
-            Paragraph::new("Resize the terminal to at least 76 columns by 19 rows.")
+            Paragraph::new("Resize the terminal to at least 76 columns by 20 rows.")
                 .style(Style::default().fg(PAPER).bg(Color::Black)),
             area,
         );
@@ -35,8 +35,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let sections = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Min(5),
-        Constraint::Length(6),
+        Constraint::Min(4),
+        Constraint::Length(8),
         Constraint::Length(2),
     ])
     .split(area);
@@ -57,11 +57,6 @@ fn draw_header(frame: &mut Frame, area: ratatui::layout::Rect) {
                 Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
             ),
             Span::styled("  /  NETWORK SOCKETS", Style::default().fg(PAPER)),
-            Span::raw("  "),
-            Span::styled(
-                "BASIC",
-                Style::default().fg(TEAL).add_modifier(Modifier::BOLD),
-            ),
         ]),
         Line::from(vec![
             Span::styled("LINUX", Style::default().fg(MUTED)),
@@ -84,10 +79,12 @@ fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App, group
         format!("PROTOCOL: {} (T)  |  READING SNAPSHOT", app.filter_name())
     } else {
         format!(
-            "AUTO: 500MS  |  PROTOCOL: {} (T)  |  {} GROUPS  |  {} SOCKETS",
+            "AUTO 500MS | {} | {}G {}S {}E | {}",
             app.filter_name(),
             group_count,
-            app.socket_count()
+            app.socket_count(),
+            app.event_count(),
+            capture_status(app)
         )
     };
     let line = Paragraph::new(Line::from(vec![
@@ -104,6 +101,20 @@ fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App, group
             .border_style(Style::default().fg(GOLD)),
     );
     frame.render_widget(line, area);
+}
+
+fn capture_status(app: &App) -> &'static str {
+    if app.event_coverage.is_some() {
+        "EVENTS ACTIVE"
+    } else if let Some(error) = &app.event_capture_error {
+        if error.contains("PERFMON") || error.contains("root") || error.contains("permission") {
+            "EVENTS NEED ROOT"
+        } else {
+            "EVENTS UNAVAILABLE"
+        }
+    } else {
+        "EVENTS STARTING"
+    }
 }
 
 fn draw_table(
@@ -159,7 +170,7 @@ fn draw_table(
             Row::new([
                 Cell::from(format!("{} {}", marker, key.name)),
                 Cell::from(identity),
-                Cell::from(format!("{} sockets", group.sockets.len())),
+                Cell::from(format!("{}S {}E", group.sockets.len(), group.events.len())),
                 Cell::from(""),
                 Cell::from(""),
             ])
@@ -187,21 +198,43 @@ fn draw_table(
                 Cell::from(socket.state.as_str()).style(Style::default().fg(GREEN)),
             ])
         }
+        VisibleRow::Event { group: key, index } => {
+            let group = find_group(groups, key);
+            let event = group.events[*index];
+            let identity = if event.pid == 0 {
+                "kernel".to_owned()
+            } else {
+                format!("PID {}", event.pid)
+            };
+            let color = match event.protocol.as_str() {
+                "TCP" => TEAL,
+                "UDP" => AMBER,
+                _ => MUTED,
+            };
+            Row::new([
+                Cell::from(format!("  {} {}", event.protocol, event.kind))
+                    .style(Style::default().fg(color)),
+                Cell::from(identity).style(Style::default().fg(MUTED)),
+                Cell::from(event.local.as_str()).style(Style::default().fg(TEAL)),
+                Cell::from(event.remote.as_str()).style(Style::default().fg(AMBER)),
+                Cell::from(event.timestamp.as_str()).style(Style::default().fg(GREEN)),
+            ])
+        }
     });
 
     let header = Row::new([
-        "PROCESS / SOCKET",
+        "PROCESS / EVENT",
         "IDENTITY",
         "LOCAL / COUNT",
         "REMOTE",
-        "STATE",
+        "STATE / TIME",
     ])
     .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD));
     let table = Table::new(
         rows,
         [
             Constraint::Length(16),
-            Constraint::Length(10),
+            Constraint::Length(12),
             Constraint::Percentage(21),
             Constraint::Percentage(21),
             Constraint::Length(10),
@@ -267,10 +300,11 @@ fn draw_details(
                             Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
                         )),
                         Line::from(format!(
-                            "{} | PID {} | {} current sockets",
+                            "{} | PID {} | {} sockets | {} recent events",
                             key.name,
                             key.pid,
-                            group.sockets.len()
+                            group.sockets.len(),
+                            group.events.len()
                         )),
                         Line::from(format!("Executable: {}", executable)),
                         Line::from(if app.expanded.contains(key) {
@@ -289,19 +323,41 @@ fn draw_details(
                         "{} sockets have multiple current owners.",
                         group.sockets.len()
                     )),
-                    Line::from("Basic mode keeps them separate instead of assigning one process."),
+                    Line::from(
+                        "Shared sockets stay separate instead of being assigned to one process.",
+                    ),
                 ],
-                GroupKind::Unattributed => vec![
-                    Line::from(Span::styled(
-                        "UNATTRIBUTED SOCKETS",
-                        Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from(format!(
-                        "{} sockets have no readable process owner.",
-                        group.sockets.len()
-                    )),
-                    Line::from("The process may have exited or be outside this user's access."),
-                ],
+                GroupKind::Unattributed => {
+                    if key.name == "Kernel events" {
+                        vec![
+                            Line::from(Span::styled(
+                                "KERNEL SOCKET EVENTS",
+                                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!(
+                                "{} TCP state changes observed.",
+                                group.events.len()
+                            )),
+                            Line::from(
+                                "The kernel tracepoint does not reliably identify the owning process.",
+                            ),
+                        ]
+                    } else {
+                        vec![
+                            Line::from(Span::styled(
+                                "UNATTRIBUTED SOCKETS",
+                                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!(
+                                "{} sockets have no readable process owner.",
+                                group.sockets.len()
+                            )),
+                            Line::from(
+                                "The process may have exited or be outside this user's access.",
+                            ),
+                        ]
+                    }
+                }
             }
         }
         Some(VisibleRow::Socket { group: key, index }) => {
@@ -325,12 +381,48 @@ fn draw_details(
             }
             lines
         }
+        Some(VisibleRow::Event { group: key, index }) => {
+            let group = find_group(groups, key);
+            let event = group.events[*index];
+            let context = if key.kind == GroupKind::Unattributed {
+                format!("Kernel context: PID {} {}", event.pid, event.process)
+            } else {
+                format!("PID {} {}", event.pid, event.process)
+            };
+            vec![
+                Line::from(Span::styled(
+                    "NETWORK EVENT",
+                    Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(format!(
+                    "{} | {} {} | {}",
+                    event.timestamp, event.protocol, event.family, event.kind
+                )),
+                Line::from(format!("Context: {}", context)),
+                Line::from(format!(
+                    "Direction: {} | State: {}",
+                    event.direction, event.state
+                )),
+                Line::from(format!("Local: {}", event.local)),
+                Line::from(format!("Remote: {}", event.remote)),
+                Line::from(format!(
+                    "Source: {}{}",
+                    event.source,
+                    if event.fd >= 0 {
+                        format!(" | FD {}", event.fd)
+                    } else {
+                        String::new()
+                    }
+                )),
+            ]
+        }
         None => vec![
             Line::from(Span::styled(
                 "SNAPSHOT",
                 Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
             )),
             Line::from("No sockets are visible in this snapshot."),
+            Line::from(format!("Event capture: {}", capture_status(app))),
         ],
     };
     let detail = Paragraph::new(lines)

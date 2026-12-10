@@ -5,5 +5,7 @@
 namespace portdog {
 
 Snapshot collect_sockets();
+rust::String start_event_capture();
+EventBatch poll_event_capture();
 
 }

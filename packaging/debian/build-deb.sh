@@ -3,7 +3,7 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 version="$(awk -F '"' '/^version = / { print $2; exit }' "${project_root}/Cargo.toml")"
-deb_revision="${DEB_REVISION:-5}"
+deb_revision="${DEB_REVISION:-1}"
 maintainer="${DEB_MAINTAINER:-Portdog local build <noreply@localhost>}"
 dpkg_deb="${DPKG_DEB:-dpkg-deb}"
 package_dir="${PORTDOG_PACKAGE_DIR:-${project_root}/target/packages}"
@@ -35,10 +35,10 @@ Section: net
 Priority: optional
 Architecture: ${deb_arch}
 Maintainer: ${maintainer}
-Depends: libc6, libstdc++6
-Description: Local read-only Linux network socket TUI
- Portdog shows current Linux TCP and UDP sockets and their process owners
- where the current user can read them.
+Depends: libc6, libstdc++6, libbpf1
+Description: Local read-only Linux network activity TUI
+ Portdog shows current Linux TCP and UDP sockets, their process owners, and
+ recent network events where the current user has permission to read them.
 EOF
 
 output="${package_dir}/portdog_${version}-${deb_revision}_${deb_arch}.deb"
