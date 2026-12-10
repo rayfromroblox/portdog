@@ -9,6 +9,11 @@ pub mod ffi {
         pid: u32,
         process: String,
         executable: String,
+        uid: u32,
+        parent_pid: u32,
+        parent_process: String,
+        started_at: String,
+        process_start_ticks: u64,
         owner_count: u32,
     }
 
@@ -29,6 +34,12 @@ pub mod ffi {
         state: String,
         pid: u32,
         process: String,
+        executable: String,
+        uid: u32,
+        parent_pid: u32,
+        parent_process: String,
+        started_at: String,
+        process_start_ticks: u64,
         fd: i32,
     }
 
@@ -58,6 +69,11 @@ pub struct Socket {
     pub pid: u32,
     pub process: String,
     pub executable: String,
+    pub uid: u32,
+    pub parent_pid: u32,
+    pub parent_process: String,
+    pub started_at: String,
+    pub process_start_ticks: u64,
     pub owner_count: u32,
 }
 
@@ -80,6 +96,12 @@ pub struct ConnectionEvent {
     pub state: String,
     pub pid: u32,
     pub process: String,
+    pub executable: String,
+    pub uid: u32,
+    pub parent_pid: u32,
+    pub parent_process: String,
+    pub started_at: String,
+    pub process_start_ticks: u64,
     pub fd: i32,
 }
 
@@ -106,6 +128,11 @@ pub fn collect() -> SocketSnapshot {
                 pid: socket.pid,
                 process: socket.process.to_string(),
                 executable: socket.executable.to_string(),
+                uid: socket.uid,
+                parent_pid: socket.parent_pid,
+                parent_process: socket.parent_process.to_string(),
+                started_at: socket.started_at.to_string(),
+                process_start_ticks: socket.process_start_ticks,
                 owner_count: socket.owner_count,
             })
             .collect(),
@@ -141,6 +168,12 @@ pub fn poll_events() -> EventBatch {
                 state: event.state.to_string(),
                 pid: event.pid,
                 process: event.process.to_string(),
+                executable: event.executable.to_string(),
+                uid: event.uid,
+                parent_pid: event.parent_pid,
+                parent_process: event.parent_process.to_string(),
+                started_at: event.started_at.to_string(),
+                process_start_ticks: event.process_start_ticks,
                 fd: event.fd,
             })
             .collect(),
@@ -188,6 +221,10 @@ mod tests {
         assert_eq!(socket.pid, pid);
         assert_eq!(socket.process, process);
         assert_eq!(socket.executable, executable);
+        assert_ne!(socket.uid, u32::MAX);
+        assert!(socket.parent_pid > 0);
+        assert!(socket.process_start_ticks > 0);
+        assert!(!socket.started_at.is_empty());
         assert_eq!(socket.owner_count, 1);
     }
 

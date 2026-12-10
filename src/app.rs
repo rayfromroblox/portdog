@@ -24,6 +24,7 @@ pub struct GroupKey {
     pub kind: GroupKind,
     pub pid: u32,
     pub name: String,
+    pub process_start_ticks: u64,
 }
 
 pub struct ProcessGroup<'a> {
@@ -266,18 +267,21 @@ impl App {
                 kind: GroupKind::Unattributed,
                 pid: 0,
                 name: "Unattributed".to_owned(),
+                process_start_ticks: 0,
             }
         } else if socket.owner_count > 1 {
             GroupKey {
                 kind: GroupKind::Shared,
                 pid: 0,
                 name: "Shared sockets".to_owned(),
+                process_start_ticks: 0,
             }
         } else {
             GroupKey {
                 kind: GroupKind::Process,
                 pid: socket.pid,
                 name: socket.process.clone(),
+                process_start_ticks: socket.process_start_ticks,
             }
         }
     }
@@ -288,13 +292,57 @@ impl App {
                 kind: GroupKind::Unattributed,
                 pid: 0,
                 name: "Kernel events".to_owned(),
+                process_start_ticks: 0,
             }
         } else {
             GroupKey {
                 kind: GroupKind::Process,
                 pid: event.pid,
                 name: event.process.clone(),
+                process_start_ticks: event.process_start_ticks,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{App, GroupKind};
+    use crate::collector::ConnectionEvent;
+
+    fn process_event(process_start_ticks: u64) -> ConnectionEvent {
+        ConnectionEvent {
+            timestamp: "2026-12-10 00:00:00.000".to_owned(),
+            kind: "CONNECT ATTEMPT".to_owned(),
+            source: "sys_enter_connect".to_owned(),
+            direction: "egress".to_owned(),
+            protocol: "TCP".to_owned(),
+            family: "IPv4".to_owned(),
+            local: "unknown".to_owned(),
+            remote: "127.0.0.1:443".to_owned(),
+            state: "attempt".to_owned(),
+            pid: 1234,
+            process: "sample".to_owned(),
+            executable: "/usr/bin/sample".to_owned(),
+            uid: 1000,
+            parent_pid: 1,
+            parent_process: "init".to_owned(),
+            started_at: "2026-12-10 00:00:00 UTC".to_owned(),
+            process_start_ticks,
+            fd: 4,
+        }
+    }
+
+    #[test]
+    fn reused_pid_gets_a_separate_process_group() {
+        let first = process_event(100);
+        let second = process_event(200);
+
+        let first_key = App::event_group_key(&first);
+        let second_key = App::event_group_key(&second);
+
+        assert_ne!(first_key, second_key);
+        assert_eq!(first_key.kind, GroupKind::Process);
+        assert_eq!(first_key.pid, second_key.pid);
     }
 }
