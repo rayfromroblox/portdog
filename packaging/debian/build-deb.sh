@@ -3,7 +3,7 @@ set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 version="$(awk -F '"' '/^version = / { print $2; exit }' "${project_root}/Cargo.toml")"
-deb_revision="${DEB_REVISION:-4}"
+deb_revision="${DEB_REVISION:-5}"
 maintainer="${DEB_MAINTAINER:-Portdog local build <noreply@localhost>}"
 dpkg_deb="${DPKG_DEB:-dpkg-deb}"
 package_dir="${PORTDOG_PACKAGE_DIR:-${project_root}/target/packages}"

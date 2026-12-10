@@ -1,70 +1,53 @@
 # Portdog
 
-Portdog is a local, read-only terminal tool for inspecting network sockets and the processes that own them.
+Portdog is a local, read-only terminal app for seeing current network sockets and the processes that own them.
 
-## First increment
+It shows TCP and UDP endpoints, groups sockets by process, and refreshes about every 500 ms. Press `Enter` on a process to inspect its sockets, state, and executable path when available. Portdog does not alter network traffic or send telemetry.
 
-The Linux TUI groups current TCP and UDP sockets by process where ownership is readable. Each process row can be expanded with `Enter` to inspect its sockets, endpoints, state, and executable path where available. Shared and unattributed sockets stay in separate groups. It polls about every 500 ms while open and does not yet prove which process originally opened a connection or provide domains, saved history, alerts, reports, or Advanced mode.
+## Install and run
 
-The first Linux target is Arch, followed by Debian. Windows and macOS support will come later.
+Download the package for your Linux distribution from the [private Releases page](https://github.com/rayfromroblox/portdog/releases), then install it:
 
-## Download and run
+```sh
+# Arch Linux
+sudo pacman -U ./portdog-*.pkg.tar.zst
 
-The intended user flow is to download a ready-to-use package for a supported Linux distribution, install it once, then run Portdog from any terminal:
+# Debian or Ubuntu
+sudo apt install ./portdog_*.deb
+```
+
+After installation, run Portdog from any terminal:
 
 ```sh
 portdog
 ```
 
-The installed package puts `portdog` on `PATH`; users won't need Rust, a C++ compiler, or a source checkout. The repository is still private, so downloadable release packages aren't available yet.
-
-## Development
-
-Building from source requires Rust 1.88 or newer and a C++17 compiler.
+The private preview currently contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user; Basic mode shows process details that your account can read.
 
 ## Run from source
 
-Build and run as your normal user:
+Requirements: Rust 1.88 or newer and a C++17 compiler.
 
 ```sh
 cargo run
 ```
 
-If this Arch setup reports that `ld.lld` cannot load `libxml2.so.2`, choose the system BFD linker for the build:
+If this Arch setup reports that `ld.lld` cannot load `libxml2.so.2`, use the system BFD linker for the build:
 
 ```sh
 RUSTFLAGS='-C link-arg=-fuse-ld=bfd' cargo run
 ```
 
-This flag only affects compilation. After a successful build, run `./target/debug/portdog` directly without it. A normal Arch or Debian toolchain with a working default linker can use plain `cargo run`.
+The flag only affects compilation. After building, run `./target/debug/portdog` directly without it. A toolchain with a working default linker can use plain `cargo run`.
 
-Portdog starts on Inspection. Use `Enter` to expand or collapse a process, `t` to cycle the TCP/UDP filter, `r` to refresh, and `q` to quit. Portdog does not block, redirect, or alter connections, and it sends no telemetry.
+## Controls
 
-## Local package builds
-
-These commands build packages from the checkout for maintainers to verify. They aren't the end-user download flow.
-
-### Arch
-
-Build the local Arch package from the repository:
-
-```sh
-cd packaging/arch
-makepkg
-```
-
-This `PKGBUILD` works from this checkout; it is not an AUR submission.
-
-### Debian
-
-Build a local `.deb` with `dpkg-deb`:
-
-```sh
-./packaging/debian/build-deb.sh
-```
-
-The builder writes the package under `target/packages/` and uses a local maintainer placeholder for private testing. Choose the public license and maintainer details before distributing packages.
+- `Up` / `Down` or `k` / `j`: select a row
+- `Enter`: expand or collapse a process
+- `t`: cycle the TCP/UDP filter
+- `r`: refresh now
+- `q` or `Esc`: quit
 
 ## Current limits
 
-This increment reports current socket snapshots. It does not capture packet payloads or preserve history after exit. Connections that start and end between snapshots may be missed. An unknown process owner can mean the process was inaccessible or ended while Portdog was collecting. Advanced mode and system-wide process attribution come later.
+Portdog reads current socket snapshots. Connections that start and end between refreshes can be missed. This build does not keep history, map domains, raise alerts, generate reports, or support Windows and macOS.
