@@ -289,7 +289,7 @@ std::string trace_program() {
              "socketmeta[pid, (int)arg0] = self->sfamily * 10 + self->stype; }\n"
              "syscall::close:entry /socketborn[pid, (int)arg0] != 0/ { "
              "printf(\"%llu|%d|%d|X|%llu|%d\\n\", (unsigned long long)(walltimestamp / 1000000), pid, (int)arg0, "
-             "(unsigned long long)socketborn[pid, (int)arg0], socketmeta[pid, (int)arg0]); "
+             "(unsigned long long)socketborn[pid, (int)arg0], (int)socketmeta[pid, (int)arg0]); "
              "socketborn[pid, (int)arg0] = 0; socketmeta[pid, (int)arg0] = 0; }\n"
              "syscall::close:entry { dnsfd[pid, (int)arg0] = 0; }\n"
              "syscall::dup2:entry { self->dupsrc = arg0 + 1; self->dupdst = arg1 + 1; }\n"
