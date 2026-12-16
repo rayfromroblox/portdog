@@ -3,232 +3,113 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#10110d">
-    <meta name="description" content="Portdog is a local, read-only Linux network inspector that connects sockets, processes, and recent network events.">
-    <meta property="og:title" content="Portdog - see which process opened the connection">
-    <meta property="og:description" content="Current Linux sockets, live process-attributed events, and DNS evidence. Local by default, with no telemetry.">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="description" content="Portdog shows Linux sockets, process owners, and recent network events in a local terminal interface.">
+    <meta property="og:title" content="Portdog: sockets and events by process">
+    <meta property="og:description" content="A local Linux network tool. No telemetry.">
     <meta property="og:image" content="https://rayfromroblox.github.io/portdog/assets/portdog-process-details.png">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://rayfromroblox.github.io/portdog/">
-    <title>Portdog - see which process opened the connection</title>
+    <title>Portdog: sockets and events by process</title>
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
 
-    <header class="site-header page-width" id="top">
-      <a class="wordmark" href="#top" aria-label="Portdog home">PORTDOG</a>
+    <header class="site-header">
+      <a class="wordmark" href="#top">PORTDOG</a>
+      <span class="release-tag">LINUX · v0.5.0 PREVIEW</span>
       <nav aria-label="Main navigation">
-        <a href="#how-it-works">How it works</a>
-        <a href="#examples">Examples</a>
+        <a href="#install">Install</a>
+        <a href="#example">Example</a>
         <a href="#privacy">Privacy</a>
-        <a class="nav-install" href="#install">Install</a>
       </nav>
     </header>
 
     <main id="main">
-      <section class="hero page-width" aria-labelledby="hero-title">
+      <section class="hero page-width" id="top" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <h1 id="hero-title">See which process opened the connection.</h1>
-          <p class="hero-lede">Portdog puts current Linux sockets beside recent network events, process identity, and the evidence behind a domain match.</p>
+          <h1 id="hero-title">Sockets, events, processes</h1>
+          <p class="hero-lede">Portdog maps current TCP/UDP connections to processes and records recent network activity on Linux.</p>
           <div class="hero-actions">
-            <a class="button button-primary" href="#install">Get Portdog v0.5.0</a>
-            <a class="button button-quiet" href="#how-it-works">See how it works</a>
+            <a class="button" href="#install">Install Portdog</a>
+            <a class="text-link" href="https://github.com/rayfromroblox/portdog">Source status</a>
           </div>
-          <p class="release-label"><span class="status-dot" aria-hidden="true"></span>LINUX · PRIVATE PREVIEW · v0.5.0</p>
-          <ul class="trust-line" aria-label="Product principles">
-            <li>Local only</li>
-            <li>Read only</li>
-            <li>No telemetry</li>
-          </ul>
+          <p class="principles"><span>LOCAL ONLY</span><span>NO TELEMETRY</span><span>READ ONLY</span></p>
         </div>
-        <aside class="hero-aside" aria-label="Portdog at a glance">
-          <p class="aside-title">An evidence view, not a verdict.</p>
-          <p>Follow a process from its open sockets to the events Portdog actually observed. Missing or ambiguous evidence stays labeled that way.</p>
-          <dl class="quick-facts">
-            <div><dt>Snapshot</dt><dd>500 ms</dd></div>
-            <div><dt>Protocols</dt><dd>TCP · UDP</dd></div>
-            <div><dt>History</dt><dd>Current run</dd></div>
-          </dl>
-        </aside>
-      </section>
 
-      <section class="screen-section page-width" aria-labelledby="screen-title">
-        <div class="section-heading">
-          <h2 id="screen-title">A live view with the process attached.</h2>
-          <p>Expand a process to inspect its sockets, recent events, and Advanced Details.</p>
-        </div>
-        <figure class="screen-figure">
+        <figure class="hero-shot">
           <img
             src="assets/portdog-process-details.png"
-            alt="Portdog's terminal interface showing three sample sockets for sync-agent, domain labels, and its Advanced Details panel."
+            alt="Portdog showing sample TCP and UDP sockets for sync-agent, with process details expanded."
             width="1280"
             height="680"
             fetchpriority="high"
           >
-          <figcaption>Illustrative interface capture. The process, PID, endpoints, and domains are sample values, not activity from a user's machine.</figcaption>
+          <figcaption>Sample process and endpoint data, not activity captured from a user's machine.</figcaption>
         </figure>
       </section>
 
-      <section class="section page-width" id="how-it-works" aria-labelledby="how-title">
-        <div class="section-heading section-heading-split">
-          <h2 id="how-title">Two views. One local evidence trail.</h2>
-          <p>Portdog keeps the current snapshot and the event timeline side by side. The timeline helps catch short-lived activity that a poll can miss.</p>
-        </div>
-        <div class="evidence-flow" aria-label="Portdog collection flow">
-          <div class="flow-step">
-            <span class="flow-index">CURRENT</span>
-            <h3>Socket snapshot</h3>
-            <p>TCP and UDP endpoints refresh about every 500 ms and group by the readable process owner.</p>
-          </div>
-          <div class="flow-rule" aria-hidden="true"></div>
-          <div class="flow-step">
-            <span class="flow-index">OBSERVED</span>
-            <h3>Network events</h3>
-            <p>Linux tracepoints record connection and sendto attempts, close requests, DNS queries and responses, and supported TCP state changes.</p>
-          </div>
-          <div class="flow-rule" aria-hidden="true"></div>
-          <div class="flow-step">
-            <span class="flow-index">ATTACHED</span>
-            <h3>Process context</h3>
-            <p>UID, parent, start time, and executable appear with the process when the system makes them readable.</p>
-          </div>
-        </div>
-        <p class="permission-note"><strong>System-wide events need permission.</strong> Run <code>sudo portdog</code> or grant <code>CAP_BPF</code> and <code>CAP_PERFMON</code>. The TUI reports when capture needs permission.</p>
+      <section class="page-width section" aria-labelledby="shows-title">
+        <h2 id="shows-title">Socket and event details</h2>
+        <ul class="feature-list">
+          <li><strong>Sockets</strong><span>TCP and UDP, refreshed about every 500 ms.</span></li>
+          <li><strong>Events</strong><span>Connect attempts, DNS activity, and TCP state changes.</span></li>
+          <li><strong>Process</strong><span>UID, parent, start time, and executable when readable.</span></li>
+        </ul>
+        <p class="small-note">System-wide event capture needs root or the required capabilities.</p>
       </section>
 
-      <section class="section example-section" id="examples" aria-labelledby="examples-title">
-        <div class="example-layout">
-          <div class="example-copy">
-            <h2 id="examples-title">A domain match shows its evidence.</h2>
-            <p>Portdog associates a destination with a domain only when it sees a DNS response from the same process, for the same IP, while the response TTL is live.</p>
-            <pre class="evidence-example"><code>10:24:12.120  DNS RESPONSE
-sync-agent PID 1842
-updates.example -> 203.0.113.42
-TTL 60s
-
-10:24:12.390  NEW · CONNECT ATTEMPT
-sync-agent PID 1842
-updates.example · 203.0.113.42:443
-First outbound destination this session</code></pre>
-            <p class="sample-note">Illustrative sample only. The domain and IP use documentation values; this is not captured network activity.</p>
-          </div>
-          <figure class="detail-figure">
-            <img
-              src="assets/portdog-event-details.png"
-              alt="Portdog details for a sample connection, showing a same-process DNS response and a first-seen marker labeled as not a maliciousness verdict."
-              width="1280"
-              height="240"
-              loading="lazy"
-            >
-            <figcaption>Sample event details. A first-seen marker means new to this Portdog session, not suspicious.</figcaption>
-          </figure>
+      <section class="page-width section example" id="example" aria-labelledby="example-title">
+        <div class="example-copy">
+          <h2 id="example-title">DNS match example</h2>
+          <pre><code>sync-agent
+updates.example
+203.0.113.42:443  TCP</code></pre>
+          <p>Domain matches need a DNS response from the same process. “First seen” means new this run, not malicious.</p>
+          <p class="small-note">Illustrative values only. The address and domain are reserved examples.</p>
         </div>
+        <figure class="event-shot">
+          <img
+            src="assets/portdog-event-details.png"
+            alt="Sample Portdog event details showing a same-process DNS response and a first-seen connection marker."
+            width="1280"
+            height="240"
+            loading="lazy"
+          >
+          <figcaption>DNS response and connection event.</figcaption>
+        </figure>
       </section>
 
-      <section class="section page-width" aria-labelledby="use-title">
-        <div class="section-heading section-heading-split">
-          <h2 id="use-title">Useful when the socket table is not enough.</h2>
-          <p>Portdog answers concrete questions about the machine you are inspecting. It does not decide whether a connection is malicious.</p>
+      <section class="page-width section" id="install" aria-labelledby="install-title">
+        <h2 id="install-title">Install</h2>
+        <p class="install-note">Packages target Arch x86_64 and Debian or Ubuntu amd64. Download the private v0.5.0 package to <code>~/Downloads</code>.</p>
+        <div class="install-grid">
+          <div>
+            <h3>Arch</h3>
+            <pre><code>cd ~/Downloads
+sudo pacman -U ./portdog-0.5.0-1-x86_64.pkg.tar.zst</code></pre>
+          </div>
+          <div>
+            <h3>Debian / Ubuntu</h3>
+            <pre><code>cd ~/Downloads
+sudo apt install ./portdog_0.5.0-1_amd64.deb</code></pre>
+          </div>
         </div>
-        <dl class="use-cases">
-          <div>
-            <dt>Which process owns this endpoint?</dt>
-            <dd>Expand the process for its UID, parent, start time, executable, current sockets, and recent events.</dd>
-          </div>
-          <div>
-            <dt>Did something connect between refreshes?</dt>
-            <dd>Use the in-memory event timeline for supported connect/sendto attempts and TCP state changes.</dd>
-          </div>
-          <div>
-            <dt>What does a first-seen marker mean?</dt>
-            <dd>It is the first outbound destination Portdog observed from that process during this run. It is not a threat score.</dd>
-          </div>
-          <div>
-            <dt>Can Portdog name this IP?</dt>
-            <dd>Sometimes. It needs a same-process DNS response. Shared addresses can serve other names, so ambiguous matches stay unnamed.</dd>
-          </div>
-        </dl>
+        <p class="run-note">Run <code>portdog</code>. Use <code>sudo portdog</code> for system-wide event capture. Keys: ↑/↓ or j/k, Enter, r, q.</p>
+        <a class="text-link" href="https://github.com/rayfromroblox/portdog/releases/tag/v0.5.0">Open the private v0.5.0 release</a>
       </section>
 
-      <section class="section privacy-section" id="privacy" aria-labelledby="privacy-title">
-        <div class="privacy-layout">
-          <div>
-            <h2 id="privacy-title">Your network activity stays on your machine.</h2>
-            <p>Portdog reads local socket/process state and observes supported kernel events. It does not change traffic, read packet payloads, or send activity to a service.</p>
-          </div>
-          <ul class="privacy-list">
-            <li><strong>No telemetry</strong><span>Portdog sends no network activity or process data anywhere.</span></li>
-            <li><strong>No payload inspection</strong><span>It records socket metadata and supported event details, not packet contents.</span></li>
-            <li><strong>Session memory only</strong><span>The event list and DNS evidence clear when Portdog exits.</span></li>
-            <li><strong>Read only</strong><span>Portdog does not change sockets, routes, or firewall rules.</span></li>
-          </ul>
-        </div>
-        <div class="source-status">
-          <h3>Source status</h3>
-          <p>The v0.5.0 repository and release are still private. Source code and packages require GitHub access. This preview does not claim to be an open-source release; public source and a license are not available yet.</p>
-          <a href="https://github.com/rayfromroblox/portdog">Open the repository</a>
-        </div>
-      </section>
-
-      <section class="section install-section" id="install" aria-labelledby="install-title">
-        <div class="install-content">
-          <div class="section-heading section-heading-split">
-            <h2 id="install-title">Install the Linux preview.</h2>
-            <p>Packages target Arch Linux x86_64 and Debian/Ubuntu amd64. The v0.5.0 release assets are private and require GitHub access.</p>
-          </div>
-          <a class="button button-primary" href="https://github.com/rayfromroblox/portdog/releases/tag/v0.5.0">Open private v0.5.0 release</a>
-          <div class="install-grid">
-            <div class="install-block">
-              <h3>Arch Linux · x86_64</h3>
-              <pre><code>sudo pacman -U ./portdog-0.5.0-1-x86_64.pkg.tar.zst</code></pre>
-            </div>
-            <div class="install-block">
-              <h3>Debian or Ubuntu · amd64</h3>
-              <pre><code>sudo apt install ./portdog_0.5.0-1_amd64.deb</code></pre>
-            </div>
-          </div>
-          <div class="run-block">
-            <div>
-              <h3>Run</h3>
-              <p>Normal user access shows readable current sockets. Elevation enables system-wide event capture.</p>
-            </div>
-            <pre><code>portdog
-sudo portdog   # full system event capture</code></pre>
-          </div>
-          <details class="source-build">
-            <summary>Build from source</summary>
-            <div class="source-build-content">
-              <p>Requirements: Rust 1.88+, a C++17 compiler, Clang, and libbpf development files.</p>
-              <p>Arch: <code>sudo pacman -S clang libbpf</code>. Debian/Ubuntu: <code>sudo apt install clang libbpf-dev</code>.</p>
-              <pre><code>cargo run</code></pre>
-              <p>If this Arch toolchain reports that <code>ld.lld</code> cannot load <code>libxml2.so.2</code>, build with the system BFD linker:</p>
-              <pre><code>RUSTFLAGS='-C link-arg=-fuse-ld=bfd' cargo run</code></pre>
-            </div>
-          </details>
-        </div>
-      </section>
-
-      <section class="section page-width controls-section" aria-labelledby="controls-title">
-        <div class="section-heading section-heading-split">
-          <h2 id="controls-title">Keyboard first.</h2>
-          <p>Keep your hands in the terminal while moving between process groups, sockets, and events.</p>
-        </div>
-        <dl class="controls-list">
-          <div><dt>↑ / ↓ or k / j</dt><dd>Select a row</dd></div>
-          <div><dt>Enter</dt><dd>Expand or collapse a process</dd></div>
-          <div><dt>t</dt><dd>Cycle TCP/UDP filter</dd></div>
-          <div><dt>r</dt><dd>Refresh current sockets</dd></div>
-          <div><dt>q or Esc</dt><dd>Quit</dd></div>
-        </dl>
+      <section class="page-width section privacy" id="privacy" aria-labelledby="privacy-title">
+        <h2 id="privacy-title">Local data</h2>
+        <p>Portdog sends no network or process activity anywhere. It reads local socket data and the DNS name, answer IP, and TTL fields needed for domain matching. Event history stays in memory until exit. Portdog does not alter traffic, routes, or firewall rules.</p>
       </section>
     </main>
 
-    <footer class="site-footer page-width">
-      <a class="wordmark" href="#top">PORTDOG</a>
-      <p>Local network evidence. No telemetry. Linux first.</p>
-      <a href="https://github.com/rayfromroblox/portdog">Private GitHub repository</a>
-      <p class="footer-note">This page loads only its own assets. No analytics or third-party embeds. The <a href="assets/fonts/OFL.txt">Fraunces display font</a> is licensed under SIL OFL 1.1.</p>
+    <footer class="site-footer page-width" id="source">
+      <p><strong>Open source status:</strong> Portdog is not open source yet. The repository and packages are private; there is no public license.</p>
+      <p><a href="https://github.com/rayfromroblox/portdog">Private GitHub repository</a></p>
+      <p class="small-note">This page uses no analytics, scripts, or third-party assets.</p>
     </footer>
   </body>
 </html>
