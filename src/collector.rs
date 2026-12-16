@@ -225,6 +225,92 @@ pub fn poll_events() -> EventBatch {
 }
 
 #[cfg(test)]
+mod portable_tests {
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
+
+    use super::{SocketSnapshot, collect};
+
+    fn assert_owned(snapshot: &SocketSnapshot, protocol: &str, local: &str) {
+        let pid = std::process::id();
+        let socket = snapshot
+            .sockets
+            .iter()
+            .find(|socket| {
+                socket.protocol == protocol && socket.local == local && socket.pid == pid
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {protocol} {local} owned by {pid}; collection error: {:?}",
+                    snapshot.error
+                )
+            });
+        assert!(!socket.process.is_empty());
+        assert!(!socket.executable.is_empty());
+        assert!(socket.process_start_ticks > 0);
+        assert!(!socket.started_at.is_empty());
+        assert_eq!(socket.owner_count, 1);
+    }
+
+    #[test]
+    fn collects_native_loopback_sockets() {
+        let listener4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client4 = TcpStream::connect(listener4.local_addr().unwrap()).unwrap();
+        let (_server4, _) = listener4.accept().unwrap();
+        let listener6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let client6 = TcpStream::connect(listener6.local_addr().unwrap()).unwrap();
+        let (_server6, _) = listener6.accept().unwrap();
+        let udp4 = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let udp6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let snapshot = collect();
+        assert_owned(&snapshot, "TCP", &client4.local_addr().unwrap().to_string());
+        assert_owned(&snapshot, "TCP", &client6.local_addr().unwrap().to_string());
+        assert_owned(&snapshot, "UDP", &udp4.local_addr().unwrap().to_string());
+        assert_owned(&snapshot, "UDP", &udp6.local_addr().unwrap().to_string());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    #[ignore = "requires elevated native event tracing"]
+    fn captures_native_tcp_connect() {
+        use std::time::{Duration, Instant};
+
+        assert_eq!(super::start_event_capture(), None);
+        let ready_deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let batch = super::poll_events();
+            assert!(batch.error.is_none(), "{:?}", batch.error);
+            if batch.coverage.is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < ready_deadline,
+                "event capture did not start"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let remote = listener.local_addr().unwrap().to_string();
+        let _client = TcpStream::connect(&remote).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let batch = super::poll_events();
+            assert!(batch.error.is_none(), "{:?}", batch.error);
+            if batch.events.iter().any(|event| {
+                event.pid == std::process::id()
+                    && event.protocol == "TCP"
+                    && event.kind.starts_with("CONNECT")
+                    && event.remote == remote
+            }) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("no attributed TCP connect event for {remote}");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 

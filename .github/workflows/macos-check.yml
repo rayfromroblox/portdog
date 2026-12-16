@@ -1,0 +1,33 @@
+name: macOS checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable
+      - run: rustup default stable
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - name: Check elevated TCP event capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked --no-run --message-format=json | python3 -c '
+          import json, sys
+          artifacts = [json.loads(line) for line in sys.stdin]
+          print(next(a["executable"] for a in artifacts if a.get("reason") == "compiler-artifact" and a.get("profile", {}).get("test") and a.get("executable")))
+          ')"
+          sudo -n "$binary" --ignored --exact collector::portable_tests::captures_native_tcp_connect
