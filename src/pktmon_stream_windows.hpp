@@ -19,6 +19,9 @@ struct Packet {
   std::vector<std::uint8_t> bytes;
   std::uint16_t type = 0, direction = 0, component = 0, edge = 0, processor = 0;
   std::uint16_t packet_count = 0, appearance_count = 0;
+  std::uint16_t timestamp_layout = 0;
+  std::uint32_t metadata_offset = 0, packet_offset = 0, data_size = 0;
+  std::uint64_t metadata_tail32 = 0;
   std::uint64_t group = 0, timestamp = 0, lost = 0;
 };
 
@@ -230,7 +233,7 @@ class Stream {
     self.pending_loss_ += static_cast<std::uint64_t>(descriptor->missed_write) +
                           descriptor->missed_read;
     if (!descriptor->data || descriptor->metadata_offset > descriptor->size ||
-        sizeof(abi::Metadata) > descriptor->size - descriptor->metadata_offset ||
+        32 > descriptor->size - descriptor->metadata_offset ||
         descriptor->packet_offset > descriptor->size ||
         descriptor->packet_length > descriptor->size - descriptor->packet_offset) {
       ++self.pending_loss_;
@@ -238,7 +241,47 @@ class Stream {
     }
     abi::Metadata metadata{};
     const auto* data = static_cast<const UCHAR*>(descriptor->data);
-    std::memcpy(&metadata, data + descriptor->metadata_offset, sizeof(metadata));
+    const auto* raw = data + descriptor->metadata_offset;
+    std::size_t available = descriptor->size - descriptor->metadata_offset;
+    if (descriptor->packet_offset > descriptor->metadata_offset &&
+        descriptor->packet_offset - descriptor->metadata_offset < available)
+      available = descriptor->packet_offset - descriptor->metadata_offset;
+    const auto common_size = sizeof(metadata) < available ? sizeof(metadata) : available;
+    std::memcpy(&metadata, raw, common_size);
+    // The public reference specifies fields without an SDK header or packing
+    // contract. Validate supported Windows packing layouts against FILETIME.
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    const UINT64 current = (static_cast<UINT64>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    UINT64 timestamp = 0;
+    UINT16 layout = 0, processor = 0;
+    for (const UINT16 offset : {32, 36, 40}) {
+      if (available < offset + sizeof(timestamp)) continue;
+      UINT64 candidate = 0;
+      std::memcpy(&candidate, raw + offset, sizeof(candidate));
+      const auto distance = candidate > current ? candidate - current : current - candidate;
+      if (distance > 5ULL * 10000000) continue;
+      if (layout) { timestamp = UINT64_MAX; layout = 0; break; }
+      timestamp = candidate;
+      layout = offset;
+      std::memcpy(&processor, raw + (offset == 32 ? 30 : 32), sizeof(processor));
+    }
+    if (!layout) {
+      // Preserve a plausible but delayed timestamp so the caller can reject
+      // stale packets instead of treating them as newly received.
+      constexpr UINT64 year_2000 = 125911584000000000ULL;
+      constexpr UINT64 year_2100 = 157469184000000000ULL;
+      for (const UINT16 offset : {32, 36, 40}) {
+        if (available < offset + sizeof(timestamp)) continue;
+        UINT64 candidate = 0;
+        std::memcpy(&candidate, raw + offset, sizeof(candidate));
+        if (candidate < year_2000 || candidate > year_2100) continue;
+        if (layout) { timestamp = UINT64_MAX; layout = 0; break; }
+        timestamp = candidate;
+        layout = offset;
+        std::memcpy(&processor, raw + (offset == 32 ? 30 : 32), sizeof(processor));
+      }
+    }
     try {
       Packet packet;
       packet.bytes.assign(data + descriptor->packet_offset,
@@ -247,11 +290,16 @@ class Stream {
       packet.direction = metadata.direction;
       packet.component = metadata.component;
       packet.edge = metadata.edge;
-      packet.processor = metadata.processor;
+      packet.processor = processor;
       packet.packet_count = metadata.packet_count;
       packet.appearance_count = metadata.appearance_count;
       packet.group = metadata.group;
-      packet.timestamp = static_cast<std::uint64_t>(metadata.timestamp.QuadPart);
+      packet.timestamp = timestamp;
+      packet.timestamp_layout = layout;
+      packet.metadata_offset = descriptor->metadata_offset;
+      packet.packet_offset = descriptor->packet_offset;
+      packet.data_size = descriptor->size;
+      if (available >= 40) std::memcpy(&packet.metadata_tail32, raw + 32, sizeof(UINT64));
       packet.lost = self.pending_loss_.exchange(0);
       self.callback_(std::move(packet));
     } catch (...) {

@@ -96,6 +96,8 @@ class Capture {
   std::atomic<unsigned> test_etw{0}, test_etw_identity{0}, test_etw_wildcard{0};
   std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
   std::atomic<unsigned> test_local_match{0}, test_remote_match{0}, test_clock_fallback{0};
+  std::atomic<unsigned> test_layout{0}, test_metadata_offset{0}, test_packet_offset{0}, test_data_size{0};
+  std::atomic<std::uint64_t> test_metadata_tail32{0};
   std::atomic<std::int64_t> test_stream_skew_ms{0}, test_send_skew_ms{0};
   std::atomic<unsigned> receive_errors{0};
   std::atomic<int> last_receive_error{0};
@@ -375,9 +377,18 @@ class Capture {
     if (!outgoing && !incoming) return;
     const auto received = now();
     const auto skew = milliseconds_between(received, packet.timestamp);
+    Message probe;
     if (!test_server.empty() && outgoing && destination == test_server &&
-        size_t(udp_size) >= 20 && word(udp + 8) == 0x1234)
+        udp_size >= 20 && word(udp + 8) == 0x1234 &&
+        word(udp + 4) >= 20 && word(udp + 4) <= udp_size &&
+        parse(udp + 8, word(udp + 4) - 8, probe) && probe.name == "example.com") {
       test_stream_skew_ms = skew;
+      test_layout = packet.timestamp_layout;
+      test_metadata_offset = packet.metadata_offset;
+      test_packet_offset = packet.packet_offset;
+      test_data_size = packet.data_size;
+      test_metadata_tail32 = packet.metadata_tail32;
+    }
     // Reject delayed packets with plausible wall-clock timestamps. Only use
     // receive time when the timestamp cannot represent a modern FILETIME.
     constexpr std::uint64_t year_2000_filetime = 125911584000000000ULL;
@@ -571,7 +582,8 @@ class Capture {
         "identified=%u wildcard=%u tuple=%u matched=%u paired=%u "
         "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
         "response_size=%u response_flags=%u response_answers=%u "
-        "local_match=%u remote_match=%u clock_fallback=%u stream_skew_ms=%lld send_skew_ms=%lld\n",
+        "local_match=%u remote_match=%u clock_fallback=%u stream_skew_ms=%lld send_skew_ms=%lld "
+        "layout=%u metadata_offset=%u packet_offset=%u data_size=%u metadata_tail32=%016llx\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
         last_receive_error.load(), pktmon.running() ? 1u : 0u,
         static_cast<unsigned long>(pktmon.error()), test_wire_query.load(),
@@ -582,7 +594,9 @@ class Capture {
         test_response_flags.load(), test_response_answers.load(), test_local_match.load(),
         test_remote_match.load(), test_clock_fallback.load(),
         static_cast<long long>(test_stream_skew_ms.load()),
-        static_cast<long long>(test_send_skew_ms.load()));
+        static_cast<long long>(test_send_skew_ms.load()), test_layout.load(),
+        test_metadata_offset.load(), test_packet_offset.load(), test_data_size.load(),
+        static_cast<unsigned long long>(test_metadata_tail32.load()));
   }
 };
 
