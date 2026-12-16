@@ -57,6 +57,7 @@
           <li><strong>Events</strong><span>Connect attempts, DNS activity, and TCP state changes.</span></li>
           <li><strong>Process</strong><span>UID, parent, start time, and executable when readable.</span></li>
         </ul>
+        <p class="use-case">Tasks: identify a socket owner, catch short-lived connections, inspect DNS matches.</p>
         <p class="small-note">System-wide event capture needs root or the required capabilities.</p>
       </section>
 
@@ -70,14 +71,16 @@ updates.example
           <p class="small-note">Illustrative values only. The address and domain are reserved examples.</p>
         </div>
         <figure class="event-shot">
-          <img
-            src="assets/portdog-event-details.png"
-            alt="Sample Portdog event details showing a same-process DNS response and a first-seen connection marker."
-            width="1280"
-            height="240"
-            loading="lazy"
-          >
-          <figcaption>DNS response and connection event.</figcaption>
+          <a class="event-image-link" href="assets/portdog-event-details.png">
+            <img
+              src="assets/portdog-event-details.png"
+              alt="Sample Portdog event details showing a same-process DNS response and a first-seen connection marker."
+              width="1280"
+              height="240"
+              loading="lazy"
+            >
+          </a>
+          <figcaption>DNS response and connection event. Tap the image to open it full size.</figcaption>
         </figure>
       </section>
 

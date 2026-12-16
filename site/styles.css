@@ -300,6 +300,13 @@ figcaption {
   font-size: 0.94rem;
 }
 
+.use-case {
+  margin: 12px 0 0;
+  color: var(--green-dark);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
 .small-note {
   margin: 12px 0 0;
   color: #333333;
@@ -342,6 +349,15 @@ pre code {
   padding: 5px;
   border: 2px solid var(--amber);
   background: #000000;
+}
+
+.event-image-link {
+  display: block;
+  line-height: 0;
+}
+
+.event-image-link:hover {
+  background: transparent;
 }
 
 .event-shot figcaption {
