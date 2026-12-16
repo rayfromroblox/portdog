@@ -1091,7 +1091,6 @@ rust::String start_event_capture() {
   monitor.packet_capture = std::make_unique<portdog_dns::Capture>(
       [&monitor](portdog_dns::Event event) { deliver_dns_packet(&monitor, std::move(event)); });
   monitor.packet_capture_active = monitor.packet_capture->start();
-  if (!monitor.packet_capture_active) monitor.packet_capture.reset();
 
   const DWORD kernel_status = start_trace(monitor.kernel, &monitor, true);
   monitor.kernel_active = kernel_status == ERROR_SUCCESS;
@@ -1111,6 +1110,7 @@ rust::String start_event_capture() {
 
 EventBatch poll_event_capture() {
   auto& monitor = event_monitor();
+  if (monitor.packet_capture) monitor.packet_capture->report_test_progress();
   sample_tcp_state(monitor);
 
   std::deque<ObservedEvent> pending;

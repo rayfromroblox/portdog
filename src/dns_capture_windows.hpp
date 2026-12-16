@@ -11,6 +11,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -81,12 +83,41 @@ class Capture {
   std::atomic<bool> stopping{false};
   std::thread worker;
   std::function<void(Event)> deliver;
+  std::string test_server;
+  std::atomic<unsigned> test_wire_query{0}, test_wire_response{0}, test_parse{0};
+  std::atomic<unsigned> test_etw{0}, test_etw_identity{0}, test_etw_wildcard{0};
+  std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
+  std::atomic<unsigned> receive_errors{0};
+  std::atomic<int> last_receive_error{0};
+  unsigned open_errors = 0;
+  int last_open_error = 0;
+  std::chrono::steady_clock::time_point last_report{};
 
   void overflow() {
     unsafe_until = now() + 8 * second;
     sends.clear();
     packets.clear();
     queries.clear();
+  }
+
+  static bool local_matches(const std::string& sent, const std::string& captured) {
+    if (sent == captured) return true;
+    if (captured.empty()) return false;
+    const auto separator = sent.rfind(':');
+    const auto captured_separator = captured.rfind(':');
+    if (separator == std::string::npos || captured_separator == std::string::npos) return false;
+    const auto address = sent.substr(0, separator);
+    const bool wildcard = (address == "0.0.0.0" && captured.front() != '[') ||
+                          (address == "[::]" && captured.front() == '[');
+    return wildcard && sent.substr(separator) == captured.substr(captured_separator);
+  }
+
+  void receive_error() {
+    const int error = WSAGetLastError();
+    if (!test_server.empty() && error != WSAEWOULDBLOCK) {
+      ++receive_errors;
+      last_receive_error = error;
+    }
   }
 
   void open_sockets() {
@@ -112,7 +143,11 @@ class Capture {
         auto address = ip_text(sa->sa_family, addr);
         if (address.empty() || !seen.emplace(address, true).second) continue;
         SOCKET s = socket(sa->sa_family, SOCK_RAW, v6 ? IPPROTO_IPV6 : IPPROTO_IP);
-        if (s == INVALID_SOCKET) continue;
+        if (s == INVALID_SOCKET) {
+          ++open_errors;
+          last_open_error = WSAGetLastError();
+          continue;
+        }
         DWORD returned = 0;
         LPFN_WSARECVMSG receive = nullptr;
         if (v6) {
@@ -122,6 +157,8 @@ class Capture {
                          sizeof(enabled)) == SOCKET_ERROR ||
               WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id), &receive,
                        sizeof(receive), &returned, nullptr, nullptr) == SOCKET_ERROR) {
+            ++open_errors;
+            last_open_error = WSAGetLastError();
             closesocket(s);
             continue;
           }
@@ -132,6 +169,8 @@ class Capture {
             ioctlsocket(s, FIONBIO, &nonblocking) == SOCKET_ERROR ||
             WSAIoctl(s, SIO_RCVALL, &mode, sizeof(mode), nullptr, 0, &returned,
                      nullptr, nullptr) == SOCKET_ERROR) {
+          ++open_errors;
+          last_open_error = WSAGetLastError();
           closesocket(s);
           continue;
         }
@@ -151,7 +190,10 @@ class Capture {
     if (s.family == AF_INET) {
       length = recvfrom(s.handle, reinterpret_cast<char*>(data), sizeof(data), 0,
                         reinterpret_cast<sockaddr*>(&from), &from_size);
-      if (length == SOCKET_ERROR) return false;
+      if (length == SOCKET_ERROR) {
+        receive_error();
+        return false;
+      }
       if (length < 20 || (data[0] >> 4) != 4 || data[9] != IPPROTO_UDP) return true;
       const auto header = static_cast<std::size_t>((data[0] & 15) * 4);
       const auto total = static_cast<std::size_t>(word(data + 2));
@@ -173,7 +215,10 @@ class Capture {
       msg.Control.buf = reinterpret_cast<char*>(control.bytes);
       msg.Control.len = sizeof(control.bytes);
       DWORD returned_unused = 0;
-      if (s.receive(s.handle, &msg, &returned_unused, nullptr, nullptr) == SOCKET_ERROR) return false;
+      if (s.receive(s.handle, &msg, &returned_unused, nullptr, nullptr) == SOCKET_ERROR) {
+        receive_error();
+        return false;
+      }
       length = static_cast<int>(returned_unused);
       if (from.ss_family != AF_INET6 || (msg.dwFlags & (MSG_TRUNC | MSG_CTRUNC))) return true;
       source = ip_text(AF_INET6, &reinterpret_cast<sockaddr_in6*>(&from)->sin6_addr);
@@ -192,11 +237,18 @@ class Capture {
     if (source.empty() || destination.empty() || udp_size < 8) return true;
     const auto sport = word(udp), dport = word(udp + 2), bytes = word(udp + 4);
     if (bytes < 20 || bytes > udp_size) return true;
+    const bool test_packet = !test_server.empty() && word(udp + 8) == 0x1234 &&
+        ((destination == test_server && dport == 53) || (source == test_server && sport == 53));
+    if (test_packet) {
+      if (source == test_server) ++test_wire_response;
+      else ++test_wire_query;
+    }
     const bool outgoing = source == s.address && dport == 53 && sport != 53;
     const bool incoming = destination == s.address && sport == 53 && dport != 53;
     if (!outgoing && !incoming) return true;
     Message message;
     if (!parse(udp + 8, bytes - 8, message) || message.response != incoming) return true;
+    if (test_packet && message.name == "example.com") ++test_parse;
     const bool v6 = s.family == AF_INET6;
     Packet packet{now(), outgoing ? endpoint(source, sport, v6) : endpoint(destination, dport, v6),
                   outgoing ? endpoint(destination, dport, v6) : endpoint(source, sport, v6),
@@ -226,8 +278,10 @@ class Capture {
           std::uint64_t creation = 0;
           bool ambiguous = false;
           for (const auto& send : sends) {
-            if (send.local != p.local || send.remote != p.remote ||
+            if (!local_matches(send.local, p.local) || send.remote != p.remote ||
                 send.time > p.time + second / 10 || p.time > send.time + second) continue;
+            if (!test_server.empty() && p.message.id == 0x1234 && p.message.name == "example.com")
+              ++test_tuple;
             if (!send.pid || !send.creation || (pid && (pid != send.pid || creation != send.creation))) {
               ambiguous = true;
               break;
@@ -242,6 +296,8 @@ class Capture {
             queries[key] = {p.time, creation, pid, ambiguous || pid == 0};
           }
           if (pid && creation && !ambiguous) {
+            if (!test_server.empty() && p.message.id == 0x1234 && p.message.name == "example.com")
+              ++test_matched;
             events.push_back({p.time, creation, pid, p.local, p.remote, p.message});
           }
         } else {
@@ -249,6 +305,8 @@ class Capture {
           if (query != queries.end()) {
             const auto q = query->second;
             if (!q.ambiguous && p.time >= q.time && p.time - q.time <= 5 * second) {
+              if (!test_server.empty() && p.message.id == 0x1234 && p.message.name == "example.com")
+                ++test_paired;
               events.push_back({p.time, q.creation, q.pid, p.local, p.remote, p.message});
             }
             queries.erase(query);
@@ -275,6 +333,8 @@ class Capture {
     for (const auto& s : sockets) closesocket(s.handle);
   }
   bool start() {
+    // The CI smoke test uses a fixed transaction ID and name. Never log packet contents.
+    if (const char* server = std::getenv("PORTDOG_TEST_DNS_SERVER")) test_server = server;
     open_sockets();
     if (sockets.empty()) return false;
     try {
@@ -305,10 +365,31 @@ class Capture {
       }
       CloseHandle(process);
     }
+    if (!test_server.empty() && pid == GetCurrentProcessId() && remote == test_server + ":53") {
+      ++test_etw;
+      if (creation) ++test_etw_identity;
+      if (local.rfind("0.0.0.0:", 0) == 0) ++test_etw_wildcard;
+    }
     std::lock_guard<std::mutex> lock(mutex);
     if (time < unsafe_until) return;
     if (sends.size() >= limit) overflow();
     else sends.push_back({time, creation, pid, local, remote});
+  }
+  void report_test_progress() {
+    if (test_server.empty()) return;
+    const auto current = std::chrono::steady_clock::now();
+    if (last_report.time_since_epoch().count() != 0 &&
+        current - last_report < std::chrono::seconds(5)) return;
+    last_report = current;
+    std::fprintf(stderr,
+        "Windows DNS smoke counters: sockets=%zu open_errors=%u last_wsa_error=%d "
+        "receive_errors=%u last_receive_error=%d "
+        "wire_query=%u wire_response=%u parsed=%u own_etw_send=%u "
+        "identified=%u wildcard=%u tuple=%u matched=%u paired=%u\n",
+        sockets.size(), open_errors, last_open_error, receive_errors.load(),
+        last_receive_error.load(), test_wire_query.load(),
+        test_wire_response.load(), test_parse.load(), test_etw.load(), test_etw_identity.load(),
+        test_etw_wildcard.load(), test_tuple.load(), test_matched.load(), test_paired.load());
   }
 };
 
