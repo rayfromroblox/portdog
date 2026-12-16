@@ -1,17 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
+#define _WIN32_WINNT 0x0602
 #endif
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <evntrace.h>
+#include <evntcons.h>
 #include <iphlpapi.h>
 #include <tlhelp32.h>
 #include <tdh.h>
-#include <windns.h>
 
 #include "portdog/collector.hpp"
 
@@ -39,14 +39,14 @@ constexpr std::uint32_t kUnknownUid = std::numeric_limits<std::uint32_t>::max();
 constexpr std::size_t kEventQueueLimit = 4096;
 constexpr std::uint32_t kSocketStateSampleMs = 400;
 
-constexpr GUID kSystemTraceControlGuid = {
-    0x9e814aad, 0x3204, 0x11d2, {0x9a, 0x82, 0x00, 0x60, 0x08, 0xa8, 0x69, 0x39}};
 constexpr GUID kTcpIpGuid = {
     0x9a280ac0, 0xc8e0, 0x11d1, {0x84, 0xe2, 0x00, 0xc0, 0x4f, 0xb9, 0x98, 0xa2}};
 constexpr GUID kUdpIpGuid = {
     0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
 constexpr GUID kDnsClientGuid = {
     0x1c95126e, 0x7eea, 0x49a9, {0xa3, 0xfe, 0xa3, 0x78, 0xb0, 0x3d, 0xdb, 0x4d}};
+constexpr GUID kWinsockAfdGuid = {
+    0xe53c6823, 0x7bb8, 0x44bb, {0x90, 0xdc, 0x3f, 0x86, 0x09, 0x0d, 0x48, 0xa6}};
 
 struct RawSocket {
   std::string protocol;
@@ -290,7 +290,7 @@ bool read_udp4(std::vector<RawSocket>& sockets, DWORD& failure) {
     for (DWORD i = 0; i < table->dwNumEntries; ++i) {
       const auto& row = table->table[i];
       output.push_back(RawSocket{"UDP", "IPv4", endpoint4(row.dwLocalAddr, row.dwLocalPort),
-                                 "*", "N/A", row.dwOwningPid});
+                                 "unknown", "N/A", row.dwOwningPid});
     }
   };
   return read_ip_helper_table(query, decode, sockets, failure);
@@ -306,7 +306,7 @@ bool read_udp6(std::vector<RawSocket>& sockets, DWORD& failure) {
       const auto& row = table->table[i];
       output.push_back(RawSocket{"UDP", "IPv6",
                                  endpoint6(row.ucLocalAddr, row.dwLocalScopeId, row.dwLocalPort),
-                                 "*", "N/A", row.dwOwningPid});
+                                 "unknown", "N/A", row.dwOwningPid});
     }
   };
   return read_ip_helper_table(query, decode, sockets, failure);
@@ -447,11 +447,13 @@ bool property_u32(const EVENT_RECORD* event, const wchar_t* name, std::uint32_t&
   descriptor.ArrayIndex = ULONG_MAX;
   ULONG size = 0;
   if (TdhGetPropertySize(const_cast<EVENT_RECORD*>(event), 0, nullptr, 1,
-                         &descriptor, &size) != ERROR_SUCCESS || size < sizeof(value)) {
+                         &descriptor, &size) != ERROR_SUCCESS ||
+      (size != 1 && size != 2 && size != sizeof(value))) {
     return false;
   }
+  value = 0;
   return TdhGetProperty(const_cast<EVENT_RECORD*>(event), 0, nullptr, 1,
-                        &descriptor, sizeof(value), reinterpret_cast<BYTE*>(&value)) ==
+                        &descriptor, size, reinterpret_cast<BYTE*>(&value)) ==
          ERROR_SUCCESS;
 }
 
@@ -478,7 +480,8 @@ bool read_kernel_network_fields(const EVENT_RECORD* event, bool ipv6, ObservedEv
   offset += sizeof(destination_port);
   std::memcpy(&source_port, data + offset, sizeof(source_port));
 
-  output.pid = pid == 0 ? event->EventHeader.ProcessId : pid;
+  // The event header may describe a worker thread rather than the socket owner.
+  output.pid = pid;
   output.family = ipv6 ? "IPv6" : "IPv4";
   output.remote_ip = ipv6 ? ipv6_text(destination) : ipv4_bytes_text(destination);
   const auto remote_port = ntohs(destination_port);
@@ -536,40 +539,6 @@ std::vector<std::string> answer_ips(const std::wstring& results) {
   return output;
 }
 
-std::unordered_map<std::string, std::uint32_t> cached_dns_ttls(const std::wstring& name,
-                                                               WORD query_type) {
-  std::unordered_map<std::string, std::uint32_t> values;
-  if (name.empty() || (query_type != DNS_TYPE_A && query_type != DNS_TYPE_AAAA)) {
-    return values;
-  }
-
-  PDNS_RECORDW records = nullptr;
-  // DNS_QUERY_NO_WIRE_QUERY is cache-only; a miss stays unknown and cannot issue DNS traffic.
-  const DNS_STATUS status = DnsQuery_W(name.c_str(), query_type, DNS_QUERY_NO_WIRE_QUERY,
-                                       nullptr, &records, nullptr);
-  if (status != ERROR_SUCCESS || records == nullptr) {
-    return values;
-  }
-  for (auto* record = records; record != nullptr; record = record->pNext) {
-    char address[INET6_ADDRSTRLEN] = {};
-    if (record->wType == DNS_TYPE_A) {
-      IN_ADDR value = {};
-      value.S_un.S_addr = record->Data.A.IpAddress;
-      if (InetNtopA(AF_INET, &value, address, sizeof(address)) != nullptr) {
-        values.emplace(address, record->dwTtl);
-      }
-    } else if (record->wType == DNS_TYPE_AAAA) {
-      IN6_ADDR value = {};
-      std::memcpy(&value, &record->Data.AAAA.Ip6Address, sizeof(value));
-      if (InetNtopA(AF_INET6, &value, address, sizeof(address)) != nullptr) {
-        values.emplace(address, record->dwTtl);
-      }
-    }
-  }
-  DnsRecordListFree(records, DnsFreeRecordList);
-  return values;
-}
-
 void on_network_event(EVENT_RECORD* event, EventMonitor* monitor) {
   const bool is_tcp = IsEqualGUID(event->EventHeader.ProviderId, kTcpIpGuid);
   const bool is_udp = IsEqualGUID(event->EventHeader.ProviderId, kUdpIpGuid);
@@ -580,9 +549,10 @@ void on_network_event(EVENT_RECORD* event, EventMonitor* monitor) {
   const bool ipv6 = opcode >= 26;
   const bool send = opcode == 10 || opcode == 26;
   const bool connect = is_tcp && (opcode == 12 || opcode == 28);
+  const bool reconnect = is_tcp && (opcode == 16 || opcode == 32);
   const bool accept = is_tcp && (opcode == 15 || opcode == 31);
   const bool disconnect = is_tcp && (opcode == 13 || opcode == 29);
-  if (!send && !connect && !accept && !disconnect) {
+  if (!send && !connect && !reconnect && !accept && !disconnect) {
     return;
   }
 
@@ -590,14 +560,46 @@ void on_network_event(EVENT_RECORD* event, EventMonitor* monitor) {
   observed.timestamp_filetime = static_cast<std::uint64_t>(event->EventHeader.TimeStamp.QuadPart);
   observed.protocol = is_tcp ? "TCP" : "UDP";
   observed.source = is_tcp ? "Windows kernel TcpIp ETW" : "Windows kernel UdpIp ETW";
-  observed.direction = accept ? "ingress" : (send || connect ? "egress" : "unknown");
-  observed.kind = disconnect ? "TCP STATE" : (send ? "SENDTO" : "CONNECT");
+  observed.direction = accept ? "ingress" : (send || connect || reconnect ? "egress" : "unknown");
+  observed.kind = disconnect ? "TCP STATE"
+                             : send ? "SENDTO" : accept ? "CONNECT" : "CONNECT ATTEMPT";
   observed.state = disconnect ? "CONNECTED -> DISCONNECTED"
                               : (accept ? "accepted"
-                                        : connect ? "connected" : "send observed");
+                                 : reconnect ? "retry after failed connect"
+                                 : connect ? "connect observed" : "send observed");
   if (!read_kernel_network_fields(event, ipv6, observed)) {
     return;
   }
+  if (accept) {
+    const auto peer = observed.local;
+    observed.local = observed.remote;
+    observed.remote = peer;
+    observed.remote_ip = ipv6 ? peer.substr(1, peer.find(']') - 1)
+                              : peer.substr(0, peer.rfind(':'));
+  }
+  queue_event(monitor, std::move(observed));
+}
+
+void on_afd_event(EVENT_RECORD* event, EventMonitor* monitor) {
+  const auto& descriptor = event->EventHeader.EventDescriptor;
+  if (descriptor.Id != 1001 || descriptor.Version != 0) {
+    return;
+  }
+  std::uint32_t enter_exit = 0;
+  if (!property_u32(event, L"EnterExit", enter_exit) || enter_exit != 0) {
+    return;
+  }
+  ObservedEvent observed;
+  observed.timestamp_filetime = static_cast<std::uint64_t>(event->EventHeader.TimeStamp.QuadPart);
+  observed.kind = "SOCKET CLOSE REQUEST";
+  observed.source = "Microsoft-Windows-Winsock-AFD/1001";
+  observed.direction = "unknown";
+  observed.protocol = "unknown";
+  observed.family = "unknown";
+  observed.local = "unknown";
+  observed.remote = "unknown";
+  observed.state = "close requested";
+  // AFD provides an opaque EPROCESS pointer, not a process ID or socket addresses.
   queue_event(monitor, std::move(observed));
 }
 
@@ -611,14 +613,14 @@ void on_dns_event(EVENT_RECORD* event, EventMonitor* monitor) {
   }
 
   const auto query_name = property_string(event, L"QueryName");
-  std::uint32_t query_type = 0;
-  if (query_name.empty() || !property_u32(event, L"QueryType", query_type)) {
+  if (query_name.empty()) {
     return;
   }
 
   ObservedEvent base;
   base.timestamp_filetime = static_cast<std::uint64_t>(event->EventHeader.TimeStamp.QuadPart);
-  base.pid = event->EventHeader.ProcessId;
+  // The DNS provider may emit on behalf of a caller from the DNS service.
+  base.pid = 0;
   base.protocol = "DNS";
   base.family = "unknown";
   base.local = "unknown";
@@ -637,7 +639,6 @@ void on_dns_event(EVENT_RECORD* event, EventMonitor* monitor) {
 
   const auto results = property_string(event, L"QueryResults");
   const auto addresses = answer_ips(results);
-  const auto ttl_by_ip = cached_dns_ttls(query_name, static_cast<WORD>(query_type));
   if (addresses.empty()) {
     queue_event(monitor, std::move(base));
     return;
@@ -645,10 +646,6 @@ void on_dns_event(EVENT_RECORD* event, EventMonitor* monitor) {
   for (const auto& address : addresses) {
     auto answer = base;
     answer.resolved_ip = address;
-    const auto ttl = ttl_by_ip.find(address);
-    if (ttl != ttl_by_ip.end()) {
-      answer.dns_ttl = ttl->second;
-    }
     queue_event(monitor, std::move(answer));
   }
 }
@@ -660,6 +657,8 @@ void WINAPI event_record_callback(EVENT_RECORD* event) {
   auto* monitor = static_cast<EventMonitor*>(event->UserContext);
   if (IsEqualGUID(event->EventHeader.ProviderId, kDnsClientGuid)) {
     on_dns_event(event, monitor);
+  } else if (IsEqualGUID(event->EventHeader.ProviderId, kWinsockAfdGuid)) {
+    on_afd_event(event, monitor);
   } else {
     on_network_event(event, monitor);
   }
@@ -679,7 +678,7 @@ std::vector<BYTE> trace_properties(const std::wstring& name) {
   auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(storage.data());
   properties->Wnode.BufferSize = static_cast<ULONG>(storage.size());
   properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-  properties->Wnode.ClientContext = 2;
+  properties->Wnode.ClientContext = 1;
   properties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
   properties->BufferSize = 64;
   properties->MinimumBuffers = 16;
@@ -707,14 +706,16 @@ void stop_trace(TraceSession& session) {
   }
 }
 
-DWORD start_trace(TraceSession& session, EventMonitor* monitor, bool kernel) {
+DWORD start_trace(TraceSession& session, EventMonitor* monitor, bool kernel,
+                  DWORD* afd_status = nullptr) {
   auto storage = trace_properties(session.name);
   auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(storage.data());
+  properties->Wnode.Guid = session_guid();
+  // Both sessions can start within the same system clock tick.
+  properties->Wnode.Guid.Data4[7] = kernel ? 0x61 : 0x60;
   if (kernel) {
-    properties->Wnode.Guid = kSystemTraceControlGuid;
+    properties->LogFileMode |= EVENT_TRACE_SYSTEM_LOGGER_MODE;
     properties->EnableFlags = EVENT_TRACE_FLAG_NETWORK_TCPIP;
-  } else {
-    properties->Wnode.Guid = session_guid();
   }
   const auto status = StartTraceW(&session.controller, session.name.c_str(), properties);
   if (status != ERROR_SUCCESS) {
@@ -731,6 +732,12 @@ DWORD start_trace(TraceSession& session, EventMonitor* monitor, bool kernel) {
       stop_trace(session);
       return enable_status;
     }
+    // AFD is optional so DNS capture remains available if it cannot be enabled.
+    if (afd_status != nullptr) {
+      *afd_status = EnableTraceEx2(session.controller, &kWinsockAfdGuid,
+                                   EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                                   TRACE_LEVEL_INFORMATION, 0x4, 0, 0, nullptr);
+    }
   }
 
   EVENT_TRACE_LOGFILEW logfile = {};
@@ -745,8 +752,7 @@ DWORD start_trace(TraceSession& session, EventMonitor* monitor, bool kernel) {
     return error == ERROR_SUCCESS ? ERROR_INVALID_HANDLE : error;
   }
   try {
-    session.consumer_thread = std::thread([&session] {
-      TRACEHANDLE handle = session.consumer;
+    session.consumer_thread = std::thread([handle = session.consumer]() mutable {
       ProcessTrace(&handle, 1, nullptr, nullptr);
     });
   } catch (...) {
@@ -818,6 +824,7 @@ struct EventMonitor {
   bool kernel_active = false;
   bool dns_active = false;
   bool state_sample_initialized = false;
+  DWORD afd_status = ERROR_NOT_READY;
   std::string error;
   std::string dns_note;
   TraceSession kernel;
@@ -829,8 +836,9 @@ struct EventMonitor {
   std::chrono::steady_clock::time_point last_state_sample{};
 
   EventMonitor() {
-    kernel.name = L"NT Kernel Logger";
-    dns.name = L"Portdog-DNS-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+    kernel.name = L"Portdog-Kernel-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                  std::to_wstring(GetTickCount64());
+    dns.name = L"Portdog-User-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                std::to_wstring(GetTickCount64());
   }
 
@@ -876,6 +884,12 @@ void sample_tcp_state(EventMonitor& monitor) {
   }
   monitor.last_state_sample = now;
   auto snapshot = collect_sockets();
+  // An incomplete table cannot establish that a socket disappeared.
+  if (!snapshot.error.empty()) {
+    monitor.state_sample_initialized = false;
+    monitor.tcp_states.clear();
+    return;
+  }
   const auto timestamp = filetime_now();
   std::map<std::string, std::pair<std::string, SocketRecord>> current;
   for (const auto& socket : snapshot.sockets) {
@@ -1031,7 +1045,7 @@ rust::String start_event_capture() {
     monitor.error = process_start_failure(kernel_status);
   }
 
-  const DWORD dns_status = start_trace(monitor.dns, &monitor, false);
+  const DWORD dns_status = start_trace(monitor.dns, &monitor, false, &monitor.afd_status);
   monitor.dns_active = dns_status == ERROR_SUCCESS;
   if (!monitor.dns_active) {
     monitor.dns_note = "DNS query/answer ETW is unavailable: " + win32_message(dns_status);
@@ -1058,7 +1072,7 @@ EventBatch poll_event_capture() {
     std::string coverage =
         "TCP state changes are sampled from the Windows socket tables; kernel connect/send ETW is unavailable. State changes between samples may be missed.";
     if (monitor.dns_active) {
-      coverage += " DNS Client ETW records query/answer names and returned IPs; TTL is enriched only from the local DNS cache.";
+      coverage += " DNS Client ETW records unattributed query/answer names and returned IPs; TTL is unknown.";
     } else {
       coverage += " DNS query/answer ETW is unavailable: " + monitor.dns_note;
     }
@@ -1068,7 +1082,7 @@ EventBatch poll_event_capture() {
     std::string coverage =
         "Windows kernel ETW records TCP connect/disconnect and TCP/UDP sends; TCP table sampling reports observed state changes and can miss changes between samples.";
     if (monitor.dns_active) {
-      coverage += " DNS Client ETW records query/answer names and returned IPs; TTL is enriched only from the local DNS cache.";
+      coverage += " DNS Client ETW records unattributed query/answer names and returned IPs; TTL is unknown.";
     } else {
       coverage += " DNS query/answer events are unavailable: " + monitor.dns_note;
     }
@@ -1076,6 +1090,15 @@ EventBatch poll_event_capture() {
     batch.coverage = rust::String(coverage);
   }
 
+  if (monitor.dns_active && monitor.afd_status == ERROR_SUCCESS) {
+    batch.coverage = rust::String(rust_string(batch.coverage) +
+        " Winsock AFD close requests have no reliable process or endpoint identity.");
+  } else {
+    batch.coverage = rust::String(rust_string(batch.coverage) +
+        " Winsock close requests are unavailable.");
+  }
+  batch.coverage = rust::String(rust_string(batch.coverage) +
+      " UDP socket tables expose no remote peer; send events show observed destinations.");
   const auto parents = parent_process_ids();
   const auto names = process_names();
   std::unordered_map<DWORD, ProcessInfo> process_cache;
