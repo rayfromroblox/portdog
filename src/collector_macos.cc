@@ -570,6 +570,7 @@ EventBatch poll_event_capture() {
     const auto message = c.error_pending.substr(0, error_end);
     c.error_pending.erase(0, error_end + 1);
     if (message.find("dtrace: description ") == 0 && message.find(" matched ") != std::string::npos) continue;
+    if (message.find("dtrace: system integrity protection is on") == 0) continue;
     if (!message.empty()) c.error = "DTrace: " + message;
   }
   if (c.child > 0 && waitpid(c.child, nullptr, WNOHANG) == c.child) {
