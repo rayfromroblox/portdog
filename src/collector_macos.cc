@@ -171,6 +171,7 @@ struct Capture {
   bool started = false, ready = false;
   std::string pending, error_pending, error;
   std::map<Key, Row> previous;
+  std::chrono::steady_clock::time_point last_scan;
   ~Capture() {
     if (child > 0) { kill(child, SIGTERM); while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {} }
     if (output >= 0) close(output);
@@ -271,8 +272,23 @@ std::string trace_program() {
   program << "syscall::recvfrom:return /self->buf != 0 && errno == 0 && (int64_t)arg0 > 0 && dnsfd[pid, self->fd]/ { ";
   payload("self->buf", "arg0", 'A');
   program << "self->buf = 0; }\n";
-  program << "syscall::close:entry { dnsfd[pid, (int)arg0] = 0; "
-             "printf(\"%llu|%d|%d|X|\\n\", walltimestamp / 1000000, pid, (int)arg0); }\n";
+  // Track newly created Internet sockets so a close can be reported after the
+  // descriptor has disappeared, without borrowing a reused descriptor's data.
+  program << "syscall::socket:entry { self->sfamily = arg0; self->stype = arg1 & 15; self->sproto = arg2; }\n"
+             "syscall::socket:return /errno == 0 && (int64_t)arg0 >= 0 && "
+             "(self->sfamily == 2 || self->sfamily == 30) && "
+             "((self->stype == 1 && (self->sproto == 0 || self->sproto == 6)) || "
+             "(self->stype == 2 && (self->sproto == 0 || self->sproto == 17)))/ { "
+             "socketborn[pid, (int)arg0] = walltimestamp / 1000000; "
+             "socketmeta[pid, (int)arg0] = self->sfamily * 10 + self->stype; }\n"
+             "syscall::close:entry /socketborn[pid, (int)arg0] != 0/ { "
+             "printf(\"%llu|%d|%d|X|%llu|%d\\n\", walltimestamp / 1000000, pid, (int)arg0, "
+             "socketborn[pid, (int)arg0], socketmeta[pid, (int)arg0]); "
+             "socketborn[pid, (int)arg0] = 0; socketmeta[pid, (int)arg0] = 0; }\n"
+             "syscall::close:entry { dnsfd[pid, (int)arg0] = 0; }\n"
+             "syscall::dup2:entry { self->dupsrc = arg0 + 1; self->dupdst = arg1 + 1; }\n"
+             "syscall::dup2:return /errno == 0 && self->dupsrc != self->dupdst/ { "
+             "socketborn[pid, (int)arg0] = 0; socketmeta[pid, (int)arg0] = 0; dnsfd[pid, (int)arg0] = 0; }\n";
   return program.str();
 }
 
@@ -415,6 +431,7 @@ rust::String start_event_capture() {
   if (c.started) return rust::String(c.error);
   c.started = true;
   for (const auto &row : sockets()) c.previous[{row.owner.pid, row.fd}] = row;
+  c.last_scan = std::chrono::steady_clock::now();
   int out[2], err[2];
   if (pipe(out) != 0) { c.error = "Cannot create DTrace output pipe"; return rust::String(c.error); }
   if (pipe(err) != 0) { close(out[0]); close(out[1]); c.error = "Cannot create DTrace error pipe"; return rust::String(c.error); }
@@ -445,19 +462,24 @@ EventBatch poll_event_capture() {
   std::lock_guard<std::mutex> lock(c.mutex);
   EventBatch batch {};
   batch.coverage = "TCP transitions sampled from process sockets; short-lived states may be missed. DTrace syscall visibility excludes SIP-protected processes. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
-  if (!c.started) return batch;
+  if (!c.started) {
+    batch.coverage = "Event capture has not started.";
+    return batch;
+  }
   if (c.output >= 0) c.pending += read_available(c.output);
   if (c.errors >= 0) c.error_pending += read_available(c.errors);
-  if (!c.error_pending.empty()) {
-    c.error = "DTrace: " + c.error_pending;
-    c.error_pending.clear();
+  std::size_t error_end;
+  while ((error_end = c.error_pending.find('\n')) != std::string::npos) {
+    const auto message = c.error_pending.substr(0, error_end);
+    c.error_pending.erase(0, error_end + 1);
+    if (message.find("dtrace: description ") == 0 && message.find(" matched ") != std::string::npos) continue;
+    if (!message.empty()) c.error = "DTrace: " + message;
   }
   if (c.child > 0 && waitpid(c.child, nullptr, WNOHANG) == c.child) {
     c.child = -1;
+    if (c.error.empty() && !c.error_pending.empty()) c.error = "DTrace: " + c.error_pending;
     if (c.error.empty()) c.error = "DTrace exited; syscall capture is unavailable";
   }
-  std::map<Key, Row> current;
-  for (auto &row : sockets()) current[{row.owner.pid, row.fd}] = std::move(row);
   std::size_t end;
   while ((end = c.pending.find('\n')) != std::string::npos) {
     std::string line = c.pending.substr(0, end);
@@ -468,21 +490,43 @@ EventBatch poll_event_capture() {
     int fd;
     char operation;
     if (sscanf(line.c_str(), "%llu|%u|%d|%c", &ms, &pid, &fd, &operation) != 4) continue;
-    Key key {pid, fd};
-    auto it = current.find(key);
-    const Row *row = it != current.end() ? &it->second : nullptr;
-    auto old = c.previous.find(key);
-    if (!row && operation == 'X' && old != c.previous.end()) row = &old->second;
-    Row live;
-    if (!row) {
-      live.owner = owner_for(pid);
-      if (!live.owner.pid || !socket_row(pid, fd, live.owner, live)) continue;
-      row = &live;
+    const auto first = line.find('|');
+    const auto second = first == std::string::npos ? first : line.find('|', first + 1);
+    const auto separator = second == std::string::npos ? second : line.find('|', second + 1);
+    if (operation == 'X') {
+      unsigned long long born;
+      int meta;
+      if (separator == std::string::npos ||
+          sscanf(line.c_str() + separator + 3, "%llu|%d", &born, &meta) != 2) continue;
+      Owner owner = owner_for(pid);
+      if (!owner.pid || owner.start / 1000 > born) continue;
+      Row closed;
+      closed.owner = owner;
+      closed.fd = fd;
+      closed.protocol = meta % 10 == 1 ? "TCP" : "UDP";
+      closed.family = meta / 10 == 2 ? "IPv4" : "IPv6";
+      closed.local = "unknown";
+      closed.remote = "unknown";
+      batch.events.push_back(event_for(closed, "SOCKET CLOSE REQUEST", "dtrace:syscall:close",
+                                       "unknown", "close requested", ms));
+      continue;
     }
-    if (row->owner.start / 1000 > ms) continue;
-    Row observed = *row;
-    const auto separator = line.find('|', line.find('|', line.find('|') + 1) + 1);
-    if (separator != std::string::npos && separator + 3 < line.size()) {
+    // Resolve each descriptor while it is still open. A sampled descriptor may
+    // have been closed and reused since the last full scan.
+    Row observed;
+    Owner owner = owner_for(pid);
+    if (!owner.pid || owner.start / 1000 > ms || !socket_row(pid, fd, owner, observed)) continue;
+    Key key {pid, fd};
+    auto old = c.previous.find(key);
+    if (old != c.previous.end() &&
+        (old->second.owner.start != owner.start ||
+         (old->second.socket && observed.socket && old->second.socket != observed.socket))) {
+      // The descriptor changed since the sample; an earlier event cannot be
+      // safely associated with the newly opened socket.
+      continue;
+    }
+    if (separator != std::string::npos && separator + 3 < line.size() &&
+        operation != 'Q' && operation != 'A') {
       const auto remote = traced_endpoint(line.substr(separator + 3), observed.family);
       if (!remote.empty()) observed.remote = remote;
     }
@@ -493,20 +537,25 @@ EventBatch poll_event_capture() {
     }
     if (operation == 'C') batch.events.push_back(event_for(observed, "CONNECT ATTEMPT", "dtrace:syscall:connect", "egress", "attempt", ms));
     if (operation == 'S') batch.events.push_back(event_for(observed, "SENDTO", "dtrace:syscall:sendto", "egress", "send attempt", ms));
-    if (operation == 'X') batch.events.push_back(event_for(observed, "SOCKET CLOSE REQUEST", "dtrace:syscall:close", "unknown", "close requested", ms));
   }
-  for (const auto &[key, row] : current) {
-    auto old = c.previous.find(key);
-    if (old != c.previous.end() && row.protocol == "TCP" && old->second.protocol == "TCP" &&
-        row.owner.start == old->second.owner.start && row.local == old->second.local &&
-        row.remote == old->second.remote && row.state != old->second.state) {
-      batch.events.push_back(event_for(row, "TCP STATE", "macos:socket-sample", "unknown",
-                                       old->second.state + " -> " + row.state, now_ms()));
+  const auto now = std::chrono::steady_clock::now();
+  if (now - c.last_scan >= std::chrono::milliseconds(450)) {
+    std::map<Key, Row> current;
+    for (auto &row : sockets()) current[{row.owner.pid, row.fd}] = std::move(row);
+    for (const auto &[key, row] : current) {
+      auto old = c.previous.find(key);
+      if (old != c.previous.end() && row.protocol == "TCP" && old->second.protocol == "TCP" &&
+          row.owner.start == old->second.owner.start && row.socket && row.socket == old->second.socket &&
+          row.local == old->second.local && row.remote == old->second.remote && row.state != old->second.state) {
+        batch.events.push_back(event_for(row, "TCP STATE", "macos:socket-sample", "unknown",
+                                         old->second.state + " -> " + row.state, now_ms()));
+      }
     }
+    c.previous = std::move(current);
+    c.last_scan = std::chrono::steady_clock::now();
   }
-  c.previous = std::move(current);
   batch.error = rust::String(c.error);
-  if (!c.ready) batch.coverage = "TCP transitions sampled from process sockets; DTrace syscall capture is unavailable or starting. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
+  if (!c.ready || c.child <= 0 || !c.error.empty()) batch.coverage = "TCP transitions sampled from process sockets; DTrace syscall capture is unavailable, starting, or reporting errors. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
   return batch;
 }
 
