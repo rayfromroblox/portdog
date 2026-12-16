@@ -381,7 +381,17 @@ mod portable_tests {
             .unwrap();
         let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
         client.send_to(query, (server, 53)).unwrap();
-        client.recv_from(&mut [0u8; 4096]).unwrap();
+        let mut response = [0u8; 4096];
+        let (length, peer) = client.recv_from(&mut response).unwrap();
+        assert_eq!(peer, std::net::SocketAddr::from((server, 53)));
+        assert!(length >= 12, "short DNS response of {length} bytes");
+        let flags = u16::from_be_bytes([response[2], response[3]]);
+        let answers = u16::from_be_bytes([response[6], response[7]]);
+        assert_eq!(&response[..2], &query[..2], "DNS transaction ID mismatch");
+        assert!(
+            flags & 0x8000 != 0 && flags & 0x000f == 0 && answers > 0,
+            "DNS response length={length} flags={flags:#06x} answers={answers}"
+        );
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             let batch = super::poll_events();
