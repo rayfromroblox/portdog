@@ -170,7 +170,7 @@ struct Capture {
   int output = -1, errors = -1, tcp_output = -1, tcp_errors = -1;
   bool started = false, ready = false, tcp_ready = false, tcp_failed = false;
   uint64_t scan_ms = 0;
-  std::string tcp_pending;
+  std::string tcp_pending, tcp_error_log;
   std::string pending, error_pending, error;
   std::map<Key, Row> previous;
   std::map<std::pair<std::string, std::string>, Key> tcp_index;
@@ -233,7 +233,7 @@ std::string trace_program() {
               << (size == 16 ? " >= 16 && " : " >= 28 && ") << length
               << (size == 16 ? " < 28" : " >= 28") << "/ { "
               << "this->sa = (uint8_t *)copyin(" << address << ", " << size << "); "
-              << "printf(\"%llu|%d|%d|" << operation << "|\", walltimestamp / 1000000, pid, (int)arg0); "
+              << "printf(\"%llu|%d|%d|" << operation << "|\", (unsigned long long)(walltimestamp / 1000000), pid, (int)arg0); "
               << "printf(\"";
       for (int i = 0; i < size; ++i) program << "%02x";
       program << "\"";
@@ -243,7 +243,7 @@ std::string trace_program() {
     program << "syscall::" << call << "*:entry /(probefunc == \"" << call
             << "\" || probefunc == \"" << call << "_nocancel\") && (" << address << " == 0 || " << length
             << " < 16)/ { printf(\"%llu|%d|%d|" << operation
-            << "|\\n\", walltimestamp / 1000000, pid, (int)arg0); }\n";
+            << "|\\n\", (unsigned long long)(walltimestamp / 1000000), pid, (int)arg0); }\n";
   }
   // Track only sockets addressed to the DNS service. Payload capture is bounded
   // to the first 256 bytes of UDP-style sendto/recvfrom calls.
@@ -256,7 +256,7 @@ std::string trace_program() {
   auto payload = [&program](const char *pointer, const char *length, char kind) {
     program << "this->len = " << length << " > 256 ? 256 : " << length << "; "
             << "this->data = (uint8_t *)copyin(" << pointer << ", this->len); "
-            << "printf(\"%llu|%d|%d|" << kind << "|%u|\", walltimestamp / 1000000, pid, "
+            << "printf(\"%llu|%d|%d|" << kind << "|%u|\", (unsigned long long)(walltimestamp / 1000000), pid, "
             << (kind == 'Q' ? "(int)arg0" : "self->fd") << ", (uint32_t)this->len); ";
     for (int start = 0; start < 256; start += 28) {
       const int count = std::min(28, 256 - start);
@@ -285,11 +285,11 @@ std::string trace_program() {
              "(self->sfamily == 2 || self->sfamily == 30) && "
              "((self->stype == 1 && (self->sproto == 0 || self->sproto == 6)) || "
              "(self->stype == 2 && (self->sproto == 0 || self->sproto == 17)))/ { "
-             "socketborn[pid, (int)arg0] = walltimestamp / 1000000; "
+             "socketborn[pid, (int)arg0] = (unsigned long long)(walltimestamp / 1000000); "
              "socketmeta[pid, (int)arg0] = self->sfamily * 10 + self->stype; }\n"
              "syscall::close:entry /socketborn[pid, (int)arg0] != 0/ { "
-             "printf(\"%llu|%d|%d|X|%llu|%d\\n\", walltimestamp / 1000000, pid, (int)arg0, "
-             "socketborn[pid, (int)arg0], socketmeta[pid, (int)arg0]); "
+             "printf(\"%llu|%d|%d|X|%llu|%d\\n\", (unsigned long long)(walltimestamp / 1000000), pid, (int)arg0, "
+             "(unsigned long long)socketborn[pid, (int)arg0], socketmeta[pid, (int)arg0]); "
              "socketborn[pid, (int)arg0] = 0; socketmeta[pid, (int)arg0] = 0; }\n"
              "syscall::close:entry { dnsfd[pid, (int)arg0] = 0; }\n"
              "syscall::dup2:entry { self->dupsrc = arg0 + 1; self->dupdst = arg1 + 1; }\n"
@@ -332,7 +332,7 @@ std::string tcp_trace_program() {
        "this->lp = this->inp->inp_lport; this->rp = this->inp->inp_fport; "
        "this->l = (uint8_t *)&this->inp->inp_dependladdr.inp6_local; "
        "this->r = (uint8_t *)&this->inp->inp_dependfaddr.inp6_foreign; "
-       "printf(\"%llu|%d|%d|%d|%d|%d|\", walltimestamp / 1000000, "
+       "printf(\"%llu|%d|%d|%d|%d|%d|\", (unsigned long long)(walltimestamp / 1000000), "
        "this->family, ((this->lp & 255) << 8) | ((this->lp >> 8) & 255), "
        "((this->rp & 255) << 8) | ((this->rp >> 8) & 255), this->tp->t_state, (int)arg3); ";
   for (const char *address : {"this->l", "this->r"}) {
@@ -550,8 +550,7 @@ rust::String start_event_capture() {
   c.scan_ms = now_ms();
   index_tcp(c);
   if (!spawn_trace(trace_program(), c.child, c.output, c.errors, c.error)) return rust::String(c.error);
-  std::string tcp_error;
-  spawn_trace(tcp_trace_program(), c.tcp_child, c.tcp_output, c.tcp_errors, tcp_error);
+  spawn_trace(tcp_trace_program(), c.tcp_child, c.tcp_output, c.tcp_errors, c.tcp_error_log);
   return rust::String();
 }
 
@@ -571,7 +570,10 @@ EventBatch poll_event_capture() {
     c.error_pending.erase(0, error_end + 1);
     if (message.find("dtrace: description ") == 0 && message.find(" matched ") != std::string::npos) continue;
     if (message.find("dtrace: system integrity protection is on") == 0) continue;
-    if (!message.empty()) c.error = "DTrace: " + message;
+    if (!message.empty() && c.error.size() < 8192) {
+      if (c.error.empty()) c.error = "DTrace: " + message;
+      else c.error += "\n" + message;
+    }
   }
   if (c.child > 0 && waitpid(c.child, nullptr, WNOHANG) == c.child) {
     c.child = -1;
@@ -639,6 +641,7 @@ EventBatch poll_event_capture() {
   if (c.tcp_output >= 0) c.tcp_pending += read_available(c.tcp_output);
   if (c.tcp_errors >= 0) {
     const auto messages = read_available(c.tcp_errors);
+    if (c.tcp_error_log.size() < 8192) c.tcp_error_log += messages;
     if (messages.find("error on enabled probe") != std::string::npos ||
         messages.find("failed to") != std::string::npos) {
       c.tcp_failed = true;
@@ -682,6 +685,8 @@ EventBatch poll_event_capture() {
   coverage += c.ready && c.child > 0 && c.error.empty()
       ? "DTrace syscall capture is active. "
       : "DTrace syscall capture is unavailable, starting, or reporting errors. ";
+  if (!c.tcp_ready && c.tcp_child <= 0 && !c.tcp_error_log.empty())
+    coverage += "TCP DTrace diagnostics: " + c.tcp_error_log + " ";
   coverage += "SIP-protected processes may be invisible. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
   batch.coverage = rust::String(coverage);
   return batch;
