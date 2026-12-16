@@ -1,0 +1,315 @@
+#pragma once
+
+#include "dns_windows.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mswsock.h>
+#include <mstcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace portdog_dns {
+
+inline std::uint64_t now() {
+  FILETIME t{};
+  GetSystemTimeAsFileTime(&t);
+  return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+}
+
+inline std::string ip_text(int family, const void* address) {
+  char text[INET6_ADDRSTRLEN]{};
+  return InetNtopA(family, const_cast<void*>(address), text, sizeof(text)) ? text : "";
+}
+
+inline std::string endpoint(const std::string& ip, unsigned port, bool v6) {
+  return v6 ? "[" + ip + "]:" + std::to_string(port) : ip + ":" + std::to_string(port);
+}
+
+struct Event {
+  std::uint64_t time = 0;
+  std::uint64_t creation = 0;
+  DWORD pid = 0;
+  std::string local;
+  std::string remote;
+  Message message;
+};
+
+class Capture {
+  struct Socket {
+    SOCKET handle;
+    int family;
+    std::string address;
+    LPFN_WSARECVMSG receive;
+  };
+  struct Send {
+    std::uint64_t time;
+    std::uint64_t creation;
+    DWORD pid;
+    std::string local, remote;
+  };
+  struct Packet {
+    std::uint64_t time;
+    std::string local, remote;
+    Message message;
+  };
+  struct Query {
+    std::uint64_t time, creation;
+    DWORD pid;
+    bool ambiguous;
+  };
+  using Key = std::tuple<std::string, std::string, std::uint16_t, std::string, std::uint16_t>;
+  static constexpr std::uint64_t second = 10000000ULL;
+  static constexpr std::size_t limit = 4096;
+  std::vector<Socket> sockets;
+  std::vector<Send> sends;
+  std::vector<Packet> packets;
+  std::map<Key, Query> queries;
+  std::uint64_t unsafe_until = 0;
+  std::mutex mutex;
+  std::atomic<bool> stopping{false};
+  std::thread worker;
+  std::function<void(Event)> deliver;
+
+  void overflow() {
+    unsafe_until = now() + 8 * second;
+    sends.clear();
+    packets.clear();
+    queries.clear();
+  }
+
+  void open_sockets() {
+    ULONG size = 0;
+    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                            GAA_FLAG_SKIP_DNS_SERVER;
+    if (GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW)
+      return;
+    std::vector<BYTE> storage(size);
+    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
+    if (GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &size) != NO_ERROR) return;
+    std::map<std::string, bool> seen;
+    for (auto* a = adapters; a && sockets.size() < 32; a = a->Next) {
+      if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+      for (auto* u = a->FirstUnicastAddress; u && sockets.size() < 32; u = u->Next) {
+        auto* sa = u->Address.lpSockaddr;
+        if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) continue;
+        const bool v6 = sa->sa_family == AF_INET6;
+        if (v6 && IN6_IS_ADDR_LINKLOCAL(&reinterpret_cast<sockaddr_in6*>(sa)->sin6_addr))
+          continue;
+        auto* addr = v6 ? static_cast<void*>(&reinterpret_cast<sockaddr_in6*>(sa)->sin6_addr)
+                        : static_cast<void*>(&reinterpret_cast<sockaddr_in*>(sa)->sin_addr);
+        auto address = ip_text(sa->sa_family, addr);
+        if (address.empty() || !seen.emplace(address, true).second) continue;
+        SOCKET s = socket(sa->sa_family, SOCK_RAW, v6 ? IPPROTO_IPV6 : IPPROTO_IP);
+        if (s == INVALID_SOCKET) continue;
+        DWORD returned = 0;
+        LPFN_WSARECVMSG receive = nullptr;
+        if (v6) {
+          GUID id = WSAID_WSARECVMSG;
+          DWORD enabled = 1;
+          if (setsockopt(s, IPPROTO_IPV6, IPV6_PKTINFO, reinterpret_cast<const char*>(&enabled),
+                         sizeof(enabled)) == SOCKET_ERROR ||
+              WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof(id), &receive,
+                       sizeof(receive), &returned, nullptr, nullptr) == SOCKET_ERROR) {
+            closesocket(s);
+            continue;
+          }
+        }
+        u_long nonblocking = 1;
+        RCVALL_VALUE mode = RCVALL_IPLEVEL;
+        if (bind(s, sa, u->Address.iSockaddrLength) == SOCKET_ERROR ||
+            ioctlsocket(s, FIONBIO, &nonblocking) == SOCKET_ERROR ||
+            WSAIoctl(s, SIO_RCVALL, &mode, sizeof(mode), nullptr, 0, &returned,
+                     nullptr, nullptr) == SOCKET_ERROR) {
+          closesocket(s);
+          continue;
+        }
+        sockets.push_back({s, sa->sa_family, std::move(address), receive});
+      }
+    }
+  }
+
+  bool receive_packet(const Socket& s) {
+    BYTE data[65536];
+    sockaddr_storage from{};
+    int from_size = sizeof(from);
+    int length = SOCKET_ERROR;
+    std::string source, destination;
+    const BYTE* udp = data;
+    std::size_t udp_size = 0;
+    if (s.family == AF_INET) {
+      length = recvfrom(s.handle, reinterpret_cast<char*>(data), sizeof(data), 0,
+                        reinterpret_cast<sockaddr*>(&from), &from_size);
+      if (length == SOCKET_ERROR) return false;
+      if (length < 20 || (data[0] >> 4) != 4 || data[9] != IPPROTO_UDP) return true;
+      const auto header = static_cast<std::size_t>((data[0] & 15) * 4);
+      const auto total = static_cast<std::size_t>(word(data + 2));
+      if (header < 20 || total > static_cast<std::size_t>(length) || total < header + 8 ||
+          (word(data + 6) & 0x3fff) != 0) return true;
+      source = ip_text(AF_INET, data + 12);
+      destination = ip_text(AF_INET, data + 16);
+      udp = data + header;
+      udp_size = total - header;
+    } else {
+      // Windows raw IPv6 sockets omit IPv6 headers. Packet info supplies the destination.
+      union { WSACMSGHDR align; BYTE bytes[WSA_CMSG_SPACE(sizeof(IN6_PKTINFO))]; } control{};
+      WSABUF buffer{sizeof(data), reinterpret_cast<char*>(data)};
+      WSAMSG msg{};
+      msg.name = reinterpret_cast<sockaddr*>(&from);
+      msg.namelen = sizeof(from);
+      msg.lpBuffers = &buffer;
+      msg.dwBufferCount = 1;
+      msg.Control.buf = reinterpret_cast<char*>(control.bytes);
+      msg.Control.len = sizeof(control.bytes);
+      DWORD returned_unused = 0;
+      if (s.receive(s.handle, &msg, &returned_unused, nullptr, nullptr) == SOCKET_ERROR) return false;
+      length = static_cast<int>(returned_unused);
+      if (from.ss_family != AF_INET6 || (msg.dwFlags & (MSG_TRUNC | MSG_CTRUNC))) return true;
+      source = ip_text(AF_INET6, &reinterpret_cast<sockaddr_in6*>(&from)->sin6_addr);
+      for (auto* c = WSA_CMSG_FIRSTHDR(&msg); c; c = WSA_CMSG_NXTHDR(&msg, c)) {
+        if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO &&
+            c->cmsg_len >= WSA_CMSG_LEN(sizeof(IN6_PKTINFO))) {
+          IN6_PKTINFO info{};
+          std::memcpy(&info, WSA_CMSG_DATA(c), sizeof(info));
+          destination = ip_text(AF_INET6, &info.ipi6_addr);
+          break;
+        }
+      }
+      if (length < 8) return true;
+      udp_size = static_cast<std::size_t>(length);
+    }
+    if (source.empty() || destination.empty() || udp_size < 8) return true;
+    const auto sport = word(udp), dport = word(udp + 2), bytes = word(udp + 4);
+    if (bytes < 20 || bytes > udp_size) return true;
+    const bool outgoing = source == s.address && dport == 53 && sport != 53;
+    const bool incoming = destination == s.address && sport == 53 && dport != 53;
+    if (!outgoing && !incoming) return true;
+    Message message;
+    if (!parse(udp + 8, bytes - 8, message) || message.response != incoming) return true;
+    const bool v6 = s.family == AF_INET6;
+    Packet packet{now(), outgoing ? endpoint(source, sport, v6) : endpoint(destination, dport, v6),
+                  outgoing ? endpoint(destination, dport, v6) : endpoint(source, sport, v6),
+                  std::move(message)};
+    std::lock_guard<std::mutex> lock(mutex);
+    if (packet.time < unsafe_until) return true;
+    if (packets.size() >= limit) overflow();
+    else packets.push_back(std::move(packet));
+    return true;
+  }
+
+  void reconcile() {
+    std::vector<Event> events;
+    const auto current = now();
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      auto packet = packets.begin();
+      while (packet != packets.end()) {
+        if (current < packet->time || current - packet->time < 2 * second) {
+          ++packet;
+          continue;
+        }
+        auto& p = *packet;
+        Key key{p.local, p.remote, p.message.id, p.message.name, p.message.type};
+        if (!p.message.response) {
+          DWORD pid = 0;
+          std::uint64_t creation = 0;
+          bool ambiguous = false;
+          for (const auto& send : sends) {
+            if (send.local != p.local || send.remote != p.remote ||
+                send.time > p.time + second / 10 || p.time > send.time + second) continue;
+            if (!send.pid || !send.creation || (pid && (pid != send.pid || creation != send.creation))) {
+              ambiguous = true;
+              break;
+            }
+            pid = send.pid;
+            creation = send.creation;
+          }
+          auto existing = queries.find(key);
+          if (existing != queries.end() && (existing->second.pid != pid ||
+              existing->second.creation != creation || existing->second.ambiguous)) ambiguous = true;
+          if (queries.size() < limit || existing != queries.end()) {
+            queries[key] = {p.time, creation, pid, ambiguous || pid == 0};
+          }
+          if (pid && creation && !ambiguous) {
+            events.push_back({p.time, creation, pid, p.local, p.remote, p.message});
+          }
+        } else {
+          auto query = queries.find(key);
+          if (query != queries.end()) {
+            const auto q = query->second;
+            if (!q.ambiguous && p.time >= q.time && p.time - q.time <= 5 * second) {
+              events.push_back({p.time, q.creation, q.pid, p.local, p.remote, p.message});
+            }
+            queries.erase(query);
+          }
+        }
+        packet = packets.erase(packet);
+      }
+      sends.erase(std::remove_if(sends.begin(), sends.end(), [current](const Send& s) {
+        return current < s.time || current - s.time > 5 * second;
+      }), sends.end());
+      for (auto it = queries.begin(); it != queries.end();) {
+        if (current < it->second.time || current - it->second.time > 8 * second) it = queries.erase(it);
+        else ++it;
+      }
+    }
+    for (auto& event : events) deliver(std::move(event));
+  }
+
+ public:
+  explicit Capture(std::function<void(Event)> callback) : deliver(std::move(callback)) {}
+  ~Capture() {
+    stopping = true;
+    if (worker.joinable()) worker.join();
+    for (const auto& s : sockets) closesocket(s.handle);
+  }
+  bool start() {
+    open_sockets();
+    if (sockets.empty()) return false;
+    try {
+      worker = std::thread([this] {
+        while (!stopping) {
+          for (const auto& s : sockets) {
+            // Each socket is nonblocking, and the loop bounds work per interface.
+            for (unsigned i = 0; i < 64 && receive_packet(s); ++i) {}
+          }
+          reconcile();
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+      });
+    } catch (...) {
+      return false;
+    }
+    return true;
+  }
+  void send(std::uint64_t time, DWORD pid, const std::string& local, const std::string& remote) {
+    if (!worker.joinable()) return;
+    std::uint64_t creation = 0;
+    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (process) {
+      FILETIME start{}, exit{}, kernel{}, user{};
+      if (GetProcessTimes(process, &start, &exit, &kernel, &user)) {
+        creation = (static_cast<std::uint64_t>(start.dwHighDateTime) << 32) | start.dwLowDateTime;
+        if (creation > time) creation = 0;
+      }
+      CloseHandle(process);
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    if (time < unsafe_until) return;
+    if (sends.size() >= limit) overflow();
+    else sends.push_back({time, creation, pid, local, remote});
+  }
+};
+
+}  // namespace portdog_dns

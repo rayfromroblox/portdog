@@ -13,6 +13,7 @@
 #include <tlhelp32.h>
 #include <tdh.h>
 
+#include "dns_capture_windows.hpp"
 #include "portdog/collector.hpp"
 
 #include <chrono>
@@ -25,6 +26,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -68,6 +70,7 @@ struct ProcessInfo {
 
 struct ObservedEvent {
   std::uint64_t timestamp_filetime = 0;
+  std::uint64_t process_creation = 0;
   std::string kind;
   std::string source;
   std::string direction;
@@ -498,6 +501,7 @@ bool read_kernel_network_fields(const EVENT_RECORD* event, bool ipv6, ObservedEv
 }
 
 void queue_event(struct EventMonitor* monitor, ObservedEvent event);
+void observe_dns_send(EventMonitor* monitor, const ObservedEvent& event);
 
 std::vector<std::string> answer_ips(const std::wstring& results) {
   std::vector<std::string> output;
@@ -576,6 +580,10 @@ void on_network_event(EVENT_RECORD* event, EventMonitor* monitor) {
     observed.remote = peer;
     observed.remote_ip = ipv6 ? peer.substr(1, peer.find(']') - 1)
                               : peer.substr(0, peer.rfind(':'));
+  }
+  if (is_udp && observed.remote.size() >= 3 &&
+      observed.remote.compare(observed.remote.size() - 3, 3, ":53") == 0) {
+    observe_dns_send(monitor, observed);
   }
   queue_event(monitor, std::move(observed));
 }
@@ -829,6 +837,8 @@ struct EventMonitor {
   std::string dns_note;
   TraceSession kernel;
   TraceSession dns;
+  std::unique_ptr<portdog_dns::Capture> packet_capture;
+  bool packet_capture_active = false;
   std::mutex mutex;
   std::deque<ObservedEvent> pending;
   std::uint64_t dropped = 0;
@@ -845,6 +855,7 @@ struct EventMonitor {
   ~EventMonitor() {
     stop_trace(dns);
     stop_trace(kernel);
+    packet_capture.reset();
     ensure_winsock();
     if (winsock_startup_error == 0) {
       WSACleanup();
@@ -864,6 +875,43 @@ void queue_event(EventMonitor* monitor, ObservedEvent event) {
     return;
   }
   monitor->pending.push_back(std::move(event));
+}
+
+void observe_dns_send(EventMonitor* monitor, const ObservedEvent& event) {
+  if (monitor->packet_capture) {
+    monitor->packet_capture->send(event.timestamp_filetime, event.pid, event.local, event.remote);
+  }
+}
+
+void deliver_dns_packet(EventMonitor* monitor, portdog_dns::Event packet) {
+  auto make_event = [&] {
+    ObservedEvent event;
+    event.timestamp_filetime = packet.time;
+    event.process_creation = packet.creation;
+    event.pid = packet.pid;
+    event.kind = packet.message.response ? "DNS RESPONSE" : "DNS QUERY";
+    event.source = "Windows raw UDP DNS + kernel UdpIp ETW";
+    event.direction = packet.message.response ? "ingress" : "egress";
+    event.protocol = "DNS";
+    event.family = packet.local.front() == '[' ? "IPv6" : "IPv4";
+    event.local = packet.local;
+    event.remote = packet.remote;
+    event.domain = packet.message.name;
+    event.state = packet.message.response ? "DNS response observed" : "DNS query observed";
+    return event;
+  };
+  if (!packet.message.response) {
+    queue_event(monitor, make_event());
+    return;
+  }
+  for (const auto& answer : packet.message.answers) {
+    auto event = make_event();
+    event.resolved_ip = answer.address.size() == 4
+        ? ipv4_bytes_text(answer.address.data())
+        : ipv6_text(answer.address.data());
+    event.dns_ttl = answer.ttl;
+    queue_event(monitor, std::move(event));
+  }
 }
 
 std::string process_start_failure(DWORD error) {
@@ -953,7 +1001,8 @@ ConnectionEvent connection_event(const ObservedEvent& observed,
   event.parent_pid = process.parent_pid;
   event.parent_process = rust::String(process.parent_name);
   event.started_at = rust::String(process.started_at);
-  event.process_start_ticks = process.creation_filetime;
+  event.process_start_ticks = observed.process_creation != 0
+                                  ? observed.process_creation : process.creation_filetime;
   event.fd = -1;
   event.remote_ip = rust::String(observed.remote_ip);
   event.domain = rust::String(observed.domain);
@@ -1039,10 +1088,17 @@ rust::String start_event_capture() {
     return rust::String(monitor.error);
   }
 
+  monitor.packet_capture = std::make_unique<portdog_dns::Capture>(
+      [&monitor](portdog_dns::Event event) { deliver_dns_packet(&monitor, std::move(event)); });
+  monitor.packet_capture_active = monitor.packet_capture->start();
+  if (!monitor.packet_capture_active) monitor.packet_capture.reset();
+
   const DWORD kernel_status = start_trace(monitor.kernel, &monitor, true);
   monitor.kernel_active = kernel_status == ERROR_SUCCESS;
   if (!monitor.kernel_active) {
     monitor.error = process_start_failure(kernel_status);
+    monitor.packet_capture.reset();
+    monitor.packet_capture_active = false;
   }
 
   const DWORD dns_status = start_trace(monitor.dns, &monitor, false, &monitor.afd_status);
@@ -1099,6 +1155,9 @@ EventBatch poll_event_capture() {
   }
   batch.coverage = rust::String(rust_string(batch.coverage) +
       " UDP socket tables expose no remote peer; send events show observed destinations.");
+  batch.coverage = rust::String(rust_string(batch.coverage) + (monitor.packet_capture_active
+      ? " Passive DNS correlates observed A/AAAA UDP with unique recent ETW sends on available initially active non-loopback interfaces (up to 32 addresses). IPv6 link-local, fragmented IPv4, TCP and encrypted DNS are excluded; DNS service traffic identifies the service."
+      : " Passive DNS process correlation is unavailable; raw capture requires Administrator access and an active supported interface."));
   const auto parents = parent_process_ids();
   const auto names = process_names();
   std::unordered_map<DWORD, ProcessInfo> process_cache;
@@ -1111,8 +1170,9 @@ EventBatch poll_event_capture() {
                                       process_info(observed.pid, parents, names)).first;
       }
       process = entry->second;
-      if (process.creation_filetime != 0 &&
-          observed.timestamp_filetime < process.creation_filetime) {
+      if ((process.creation_filetime != 0 &&
+           observed.timestamp_filetime < process.creation_filetime) ||
+          (observed.process_creation != 0 && process.creation_filetime != observed.process_creation)) {
         process = ProcessInfo{};
         process.name = "unknown process";
       }
