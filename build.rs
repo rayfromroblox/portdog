@@ -68,6 +68,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/collector_windows.cc");
     println!("cargo:rerun-if-changed=src/dns_windows.hpp");
     println!("cargo:rerun-if-changed=src/dns_capture_windows.hpp");
+    println!("cargo:rerun-if-changed=src/pktmon_stream_windows.hpp");
     println!("cargo:rerun-if-changed=include/portdog/collector.hpp");
     println!("cargo:rerun-if-changed=include/portdog/events.h");
 }

@@ -95,11 +95,18 @@ class Capture {
   std::atomic<unsigned> test_response_size{0}, test_response_flags{0}, test_response_answers{0};
   std::atomic<unsigned> test_etw{0}, test_etw_identity{0}, test_etw_wildcard{0};
   std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
+  std::atomic<unsigned> test_local_match{0}, test_remote_match{0}, test_clock_fallback{0};
+  std::atomic<std::int64_t> test_stream_skew_ms{0}, test_send_skew_ms{0};
   std::atomic<unsigned> receive_errors{0};
   std::atomic<int> last_receive_error{0};
   unsigned open_errors = 0;
   int last_open_error = 0;
   std::chrono::steady_clock::time_point last_report{};
+
+  static std::int64_t milliseconds_between(std::uint64_t a, std::uint64_t b) {
+    return a >= b ? static_cast<std::int64_t>((a - b) / 10000)
+                  : -static_cast<std::int64_t>((b - a) / 10000);
+  }
 
   void overflow() {
     unsafe_until = now() + 8 * second;
@@ -319,7 +326,7 @@ class Capture {
       overflow();
       return;
     }
-    if (!packet.timestamp || packet.bytes.empty()) return;
+    if (packet.bytes.empty()) return;
     const BYTE* data = packet.bytes.data();
     std::size_t size = packet.bytes.size();
     if (packet.type == 1) {
@@ -366,6 +373,20 @@ class Capture {
     const bool outgoing = dport == 53 && sport != 53 && local_addresses.count(source);
     const bool incoming = sport == 53 && dport != 53 && local_addresses.count(destination);
     if (!outgoing && !incoming) return;
+    const auto received = now();
+    const auto skew = milliseconds_between(received, packet.timestamp);
+    if (!test_server.empty() && outgoing && destination == test_server &&
+        size_t(udp_size) >= 20 && word(udp + 8) == 0x1234)
+      test_stream_skew_ms = skew;
+    // Reject delayed packets with plausible wall-clock timestamps. Only use
+    // receive time when the timestamp cannot represent a modern FILETIME.
+    constexpr std::uint64_t year_2000_filetime = 125911584000000000ULL;
+    if (packet.timestamp < year_2000_filetime) {
+      packet.timestamp = received;
+      if (!test_server.empty()) ++test_clock_fallback;
+    } else if (skew < -1000 || skew > 1000) {
+      return;
+    }
     {
       std::lock_guard<std::mutex> lock(mutex);
       const auto key = std::make_tuple(packet.processor, packet.group, packet.packet_count);
@@ -392,6 +413,18 @@ class Capture {
       std::stable_sort(packets.begin(), packets.end(), [](const Packet& a, const Packet& b) {
         return a.time == b.time ? a.message.response < b.message.response : a.time < b.time;
       });
+      if (!test_server.empty()) {
+        for (const auto& packet : packets) {
+          if (packet.message.response || packet.message.id != 0x1234 ||
+              packet.message.name != "example.com") continue;
+          for (const auto& send : sends) {
+            if (send.pid != GetCurrentProcessId() || send.remote != test_server + ":53") continue;
+            if (local_matches(send.local, packet.local)) test_local_match = 1;
+            if (send.remote == packet.remote) test_remote_match = 1;
+            test_send_skew_ms = milliseconds_between(packet.time, send.time);
+          }
+        }
+      }
       auto packet = packets.begin();
       while (packet != packets.end()) {
         if (current < packet->time || current - packet->time < 2 * second) {
@@ -537,7 +570,8 @@ class Capture {
         "wire_query=%u wire_response=%u parsed=%u own_etw_send=%u "
         "identified=%u wildcard=%u tuple=%u matched=%u paired=%u "
         "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
-        "response_size=%u response_flags=%u response_answers=%u\n",
+        "response_size=%u response_flags=%u response_answers=%u "
+        "local_match=%u remote_match=%u clock_fallback=%u stream_skew_ms=%lld send_skew_ms=%lld\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
         last_receive_error.load(), pktmon.running() ? 1u : 0u,
         static_cast<unsigned long>(pktmon.error()), test_wire_query.load(),
@@ -545,7 +579,10 @@ class Capture {
         test_etw_wildcard.load(), test_tuple.load(), test_matched.load(), test_paired.load(),
         test_rcvall_inbound.load(), test_udp_inbound.load(), test_bad_length.load(),
         test_fragment.load(), test_response_size.load(),
-        test_response_flags.load(), test_response_answers.load());
+        test_response_flags.load(), test_response_answers.load(), test_local_match.load(),
+        test_remote_match.load(), test_clock_fallback.load(),
+        static_cast<long long>(test_stream_skew_ms.load()),
+        static_cast<long long>(test_send_skew_ms.load()));
   }
 };
 
