@@ -3,18 +3,16 @@ use std::{env, fmt::Write as _, fs, path::Path, process::Command};
 fn build_bpf(out_dir: &Path) {
     let compiler = env::var_os("PORTDOG_BPF_CLANG").unwrap_or_else(|| "clang".into());
     let object = out_dir.join("portdog_events.bpf.o");
-    let status = Command::new(&compiler)
-        .args([
-            "-target",
-            "bpfel",
-            "-O2",
-            "-g",
-            "-I",
-            "include",
-            "-c",
-            "src/collector_linux.bpf.c",
-            "-o",
-        ])
+    let mut command = Command::new(&compiler);
+    command.args(["-target", "bpfel", "-O2", "-g", "-I", "include"]);
+    // Clang's BPF target does not search Debian's architecture include directory.
+    let target = env::var("TARGET").expect("Cargo sets the target triple");
+    let multiarch = Path::new("/usr/include").join(target.replace("-unknown-", "-"));
+    if multiarch.is_dir() {
+        command.arg("-I").arg(multiarch);
+    }
+    let status = command
+        .args(["-c", "src/collector_linux.bpf.c", "-o"])
         .arg(&object)
         .status()
         .unwrap_or_else(|error| panic!("failed to run BPF compiler: {error}"));
@@ -44,7 +42,6 @@ fn main() {
         "linux" => {
             build_bpf(out_dir);
             collector.file("src/collector_linux.cc").include(out_dir);
-            println!("cargo:rustc-link-lib=bpf");
             println!("cargo:rerun-if-env-changed=PORTDOG_BPF_CLANG");
         }
         "macos" => {
@@ -54,6 +51,9 @@ fn main() {
         _ => panic!("Portdog does not support target OS {target_os}"),
     }
     collector.compile("portdog-collector");
+    if target_os == "linux" {
+        println!("cargo:rustc-link-lib=bpf");
+    }
 
     println!("cargo:rerun-if-changed=src/collector.rs");
     println!("cargo:rerun-if-changed=src/collector_linux.cc");
