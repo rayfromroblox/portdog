@@ -566,11 +566,16 @@ impl App {
     }
 
     fn event_group_key(event: &ConnectionEvent) -> GroupKey {
-        if event.kind == "TCP STATE" || event.pid == 0 {
+        if event.pid == 0 {
             GroupKey {
                 kind: GroupKind::Unattributed,
                 pid: 0,
-                name: "Kernel events".to_owned(),
+                name: if event.kind == "TCP STATE" {
+                    "Kernel events"
+                } else {
+                    "Unattributed events"
+                }
+                .to_owned(),
                 process_start_ticks: 0,
             }
         } else {
@@ -707,6 +712,17 @@ mod tests {
         assert_ne!(first_key, second_key);
         assert_eq!(first_key.kind, GroupKind::Process);
         assert_eq!(first_key.pid, second_key.pid);
+    }
+
+    #[test]
+    fn tcp_states_keep_a_known_owner_and_unknown_events_stay_unattributed() {
+        let mut event = process_event(100);
+        event.kind = "TCP STATE".to_owned();
+        assert_eq!(App::event_group_key(&event).kind, GroupKind::Process);
+        event.pid = 0;
+        assert_eq!(App::event_group_key(&event).name, "Kernel events");
+        event.kind = "DNS RESPONSE".to_owned();
+        assert_eq!(App::event_group_key(&event).name, "Unattributed events");
     }
 
     #[test]

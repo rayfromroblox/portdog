@@ -464,6 +464,17 @@ fn draw_details(
                                 "The kernel tracepoint does not reliably identify the owning process.",
                             ),
                         ]
+                    } else if key.name == "Unattributed events" {
+                        vec![
+                            Line::from(Span::styled(
+                                "UNATTRIBUTED EVENTS",
+                                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!(
+                                "{} network events have no reliable process owner.",
+                                group.events.len()
+                            )),
+                        ]
                     } else {
                         vec![
                             Line::from(Span::styled(
