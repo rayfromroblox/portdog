@@ -54,6 +54,7 @@ class Capture {
     int family;
     std::string address;
     LPFN_WSARECVMSG receive;
+    bool inbound_only;
   };
   struct Send {
     std::uint64_t time;
@@ -85,6 +86,9 @@ class Capture {
   std::function<void(Event)> deliver;
   std::string test_server;
   std::atomic<unsigned> test_wire_query{0}, test_wire_response{0}, test_parse{0};
+  std::atomic<unsigned> test_udp_inbound{0}, test_rcvall_inbound{0};
+  std::atomic<unsigned> test_bad_length{0}, test_fragment{0};
+  std::atomic<unsigned> test_response_size{0}, test_response_flags{0}, test_response_answers{0};
   std::atomic<unsigned> test_etw{0}, test_etw_identity{0}, test_etw_wildcard{0};
   std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
   std::atomic<unsigned> receive_errors{0};
@@ -130,9 +134,9 @@ class Capture {
     auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
     if (GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &size) != NO_ERROR) return;
     std::map<std::string, bool> seen;
-    for (auto* a = adapters; a && sockets.size() < 32; a = a->Next) {
+    for (auto* a = adapters; a && seen.size() < 32; a = a->Next) {
       if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-      for (auto* u = a->FirstUnicastAddress; u && sockets.size() < 32; u = u->Next) {
+      for (auto* u = a->FirstUnicastAddress; u && seen.size() < 32; u = u->Next) {
         auto* sa = u->Address.lpSockaddr;
         if (!sa || (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)) continue;
         const bool v6 = sa->sa_family == AF_INET6;
@@ -174,7 +178,22 @@ class Capture {
           closesocket(s);
           continue;
         }
-        sockets.push_back({s, sa->sa_family, std::move(address), receive});
+        sockets.push_back({s, sa->sa_family, address, receive, false});
+        if (!v6) {
+          // A protocol-specific raw socket receives inbound UDP independently of RCVALL.
+          SOCKET inbound = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+          if (inbound == INVALID_SOCKET) {
+            ++open_errors;
+            last_open_error = WSAGetLastError();
+          } else if (bind(inbound, sa, u->Address.iSockaddrLength) == SOCKET_ERROR ||
+                     ioctlsocket(inbound, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+            ++open_errors;
+            last_open_error = WSAGetLastError();
+            closesocket(inbound);
+          } else {
+            sockets.push_back({inbound, AF_INET, std::move(address), nullptr, true});
+          }
+        }
       }
     }
   }
@@ -197,8 +216,21 @@ class Capture {
       if (length < 20 || (data[0] >> 4) != 4 || data[9] != IPPROTO_UDP) return true;
       const auto header = static_cast<std::size_t>((data[0] & 15) * 4);
       const auto total = static_cast<std::size_t>(word(data + 2));
-      if (header < 20 || total > static_cast<std::size_t>(length) || total < header + 8 ||
-          (word(data + 6) & 0x3fff) != 0) return true;
+      if (header < 20 || header + 8 > static_cast<std::size_t>(length)) return true;
+      const bool test_inbound = !test_server.empty() && ip_text(AF_INET, data + 12) == test_server &&
+                                word(data + header) == 53;
+      if (test_inbound) {
+        if (s.inbound_only) ++test_udp_inbound;
+        else ++test_rcvall_inbound;
+      }
+      if (total > static_cast<std::size_t>(length) || total < header + 8) {
+        if (test_inbound) ++test_bad_length;
+        return true;
+      }
+      if ((word(data + 6) & 0x3fff) != 0) {
+        if (test_inbound) ++test_fragment;
+        return true;
+      }
       source = ip_text(AF_INET, data + 12);
       destination = ip_text(AF_INET, data + 16);
       udp = data + header;
@@ -236,6 +268,13 @@ class Capture {
     }
     if (source.empty() || destination.empty() || udp_size < 8) return true;
     const auto sport = word(udp), dport = word(udp + 2), bytes = word(udp + 4);
+    if (!test_server.empty() && source == test_server && sport == 53) {
+      if (bytes >= 20 && bytes <= udp_size && word(udp + 8) == 0x1234) {
+        test_response_size = bytes - 8;
+        test_response_flags = word(udp + 10);
+        test_response_answers = word(udp + 14);
+      }
+    }
     if (bytes < 20 || bytes > udp_size) return true;
     const bool test_packet = !test_server.empty() && word(udp + 8) == 0x1234 &&
         ((destination == test_server && dport == 53) || (source == test_server && sport == 53));
@@ -245,6 +284,7 @@ class Capture {
     }
     const bool outgoing = source == s.address && dport == 53 && sport != 53;
     const bool incoming = destination == s.address && sport == 53 && dport != 53;
+    if (s.inbound_only && !incoming) return true;
     if (!outgoing && !incoming) return true;
     Message message;
     if (!parse(udp + 8, bytes - 8, message) || message.response != incoming) return true;
@@ -385,11 +425,16 @@ class Capture {
         "Windows DNS smoke counters: sockets=%zu open_errors=%u last_wsa_error=%d "
         "receive_errors=%u last_receive_error=%d "
         "wire_query=%u wire_response=%u parsed=%u own_etw_send=%u "
-        "identified=%u wildcard=%u tuple=%u matched=%u paired=%u\n",
+        "identified=%u wildcard=%u tuple=%u matched=%u paired=%u "
+        "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
+        "response_size=%u response_flags=%u response_answers=%u\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
         last_receive_error.load(), test_wire_query.load(),
         test_wire_response.load(), test_parse.load(), test_etw.load(), test_etw_identity.load(),
-        test_etw_wildcard.load(), test_tuple.load(), test_matched.load(), test_paired.load());
+        test_etw_wildcard.load(), test_tuple.load(), test_matched.load(), test_paired.load(),
+        test_rcvall_inbound.load(), test_udp_inbound.load(), test_bad_length.load(),
+        test_fragment.load(), test_response_size.load(),
+        test_response_flags.load(), test_response_answers.load());
   }
 };
 
