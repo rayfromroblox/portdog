@@ -363,6 +363,52 @@ mod portable_tests {
         }
         panic!("no attributed local DNS response with TTL");
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires elevated capture and PORTDOG_TEST_DNS_SERVER"]
+    fn captures_native_windows_dns_evidence() {
+        use std::time::{Duration, Instant};
+
+        let server: Ipv4Addr = std::env::var("PORTDOG_TEST_DNS_SERVER")
+            .expect("set PORTDOG_TEST_DNS_SERVER to the configured IPv4 DNS server")
+            .parse()
+            .unwrap();
+        wait_for_native_capture();
+        let client = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
+        client.send_to(query, (server, 53)).unwrap();
+        let mut response = [0u8; 4096];
+        let (length, peer) = client.recv_from(&mut response).unwrap();
+        assert_eq!(peer, std::net::SocketAddr::from((server, 53)));
+        assert!(length >= 12, "short DNS response of {length} bytes");
+        let flags = u16::from_be_bytes([response[2], response[3]]);
+        let answers = u16::from_be_bytes([response[6], response[7]]);
+        assert_eq!(&response[..2], &query[..2], "DNS transaction ID mismatch");
+        assert!(
+            flags & 0x8000 != 0 && flags & 0x000f == 0 && answers > 0,
+            "DNS response length={length} flags={flags:#06x} answers={answers}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let batch = super::poll_events();
+            assert!(batch.error.is_none(), "{:?}", batch.error);
+            if batch.events.iter().any(|event| {
+                event.pid == std::process::id()
+                    && event.kind == "DNS RESPONSE"
+                    && event.domain.as_deref() == Some("example.com")
+                    && event.resolved_ip.is_some()
+                    && event.dns_ttl > 0
+            }) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("no attributed DNS response with TTL from {server}");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
