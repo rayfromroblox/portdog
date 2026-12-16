@@ -4,9 +4,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#ffffff">
-    <meta name="description" content="Portdog shows Linux sockets, process owners, and recent network events in a local terminal interface.">
+    <meta name="description" content="Portdog shows sockets, process owners, and recent network events in a local terminal interface.">
     <meta property="og:title" content="Portdog: sockets and events by process">
-    <meta property="og:description" content="A local Linux network tool. No telemetry.">
+    <meta property="og:description" content="A local network tool for Linux, macOS, and Windows. No telemetry.">
     <meta property="og:image" content="https://rayfromroblox.github.io/portdog/assets/portdog-process-details.png">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://rayfromroblox.github.io/portdog/">
@@ -18,7 +18,7 @@
 
     <header class="site-header">
       <a class="wordmark" href="#top">PORTDOG</a>
-      <span class="release-tag">LINUX · v0.5.0 PREVIEW</span>
+      <span class="release-tag">v0.7.0 PREVIEW</span>
       <nav aria-label="Main navigation">
         <a href="#install">Install</a>
         <a href="#example">Example</a>
@@ -30,7 +30,7 @@
       <section class="hero page-width" id="top" aria-labelledby="hero-title">
         <div class="hero-copy">
           <h1 id="hero-title">Sockets, events, processes</h1>
-          <p class="hero-lede">Portdog maps current TCP/UDP connections to processes and records recent network activity on Linux.</p>
+          <p class="hero-lede">Portdog maps current TCP/UDP connections to processes and records recent network activity on Linux, macOS, and Windows.</p>
           <div class="hero-actions">
             <a class="button" href="#install">Install Portdog</a>
             <a class="text-link" href="https://github.com/rayfromroblox/portdog">Source status</a>
@@ -54,10 +54,10 @@
         <ul class="feature-list">
           <li><strong>Sockets</strong><span>TCP and UDP, refreshed about every 500 ms.</span></li>
           <li><strong>Events</strong><span>Connect attempts, DNS activity, and TCP state changes.</span></li>
-          <li><strong>Process</strong><span>UID, parent, start time, and executable when readable.</span></li>
+          <li><strong>Process</strong><span>Parent, start time, executable, and user ID when available.</span></li>
         </ul>
         <p class="use-case">Tasks: identify a socket owner, catch short-lived connections, inspect DNS matches.</p>
-        <p class="small-note">System-wide event capture needs root or the required capabilities.</p>
+        <p class="small-note">System-wide event capture needs root, Linux capabilities, or an Administrator terminal.</p>
       </section>
 
       <section class="page-width section example" id="example" aria-labelledby="example-title">
@@ -85,13 +85,13 @@ updates.example
 
       <section class="page-width section" id="install" aria-labelledby="install-title">
         <h2 id="install-title">Install</h2>
-        <p class="install-note">Packages target Arch x86_64 and Debian or Ubuntu amd64. Download the private v0.5.0 package to <code>~/Downloads</code>.</p>
+        <p class="install-note">Download the private v0.7.0 package for your system to <code>Downloads</code>.</p>
         <div class="install-grid">
           <div>
             <h3>Arch</h3>
             <div class="command-row">
               <pre><code id="arch-command">cd ~/Downloads
-sudo pacman -U ./portdog-0.5.0-1-x86_64.pkg.tar.zst</code></pre>
+sudo pacman -U ./portdog-0.7.0-1-x86_64.pkg.tar.zst</code></pre>
               <button class="copy-button" type="button" data-copy="arch-command" data-copy-label="Arch install commands" aria-label="Copy Arch install commands">Copy</button>
             </div>
           </div>
@@ -99,19 +99,37 @@ sudo pacman -U ./portdog-0.5.0-1-x86_64.pkg.tar.zst</code></pre>
             <h3>Debian / Ubuntu</h3>
             <div class="command-row">
               <pre><code id="debian-command">cd ~/Downloads
-sudo apt install ./portdog_0.5.0-1_amd64.deb</code></pre>
+sudo apt install ./portdog_0.7.0-1_amd64.deb</code></pre>
               <button class="copy-button" type="button" data-copy="debian-command" data-copy-label="Debian install commands" aria-label="Copy Debian install commands">Copy</button>
             </div>
           </div>
+          <div>
+            <h3>macOS</h3>
+            <p class="small-note">Apple Silicon shown. Use the x86_64 archive for Intel. Check the release notes for signing status.</p>
+            <div class="command-row">
+              <pre><code id="macos-command">mkdir -p ~/Downloads/portdog-0.7.0
+tar -xzf ~/Downloads/portdog-0.7.0-macos-arm64.tar.gz -C ~/Downloads/portdog-0.7.0
+sudo install -d /usr/local/bin
+sudo install -m 755 ~/Downloads/portdog-0.7.0/portdog /usr/local/bin/portdog</code></pre>
+              <button class="copy-button" type="button" data-copy="macos-command" data-copy-label="macOS install commands" aria-label="Copy macOS install commands">Copy</button>
+            </div>
+          </div>
+          <div>
+            <h3>Windows x86_64</h3>
+            <div class="command-row">
+              <pre><code id="windows-command">Expand-Archive -LiteralPath "$HOME\Downloads\portdog-0.7.0-windows-x86_64.zip" -DestinationPath "$HOME\Downloads\portdog-0.7.0"
+&amp; "$HOME\Downloads\portdog-0.7.0\install.ps1"</code></pre>
+              <button class="copy-button" type="button" data-copy="windows-command" data-copy-label="Windows install commands" aria-label="Copy Windows install commands">Copy</button>
+            </div>
+          </div>
         </div>
-        <p class="run-note">Current sockets as user; system-wide events with sudo.</p>
+        <p class="run-note">Run as your user for sockets. Use <code>sudo /usr/local/bin/portdog</code> on macOS or an Administrator terminal on Windows for event capture. Linux capture requires root or the capabilities listed in the README.</p>
         <div class="command-row run-commands">
-          <pre><code id="run-command">portdog
-sudo portdog</code></pre>
+          <pre><code id="run-command">portdog</code></pre>
           <button class="copy-button" type="button" data-copy="run-command" data-copy-label="run commands" aria-label="Copy run commands">Copy</button>
         </div>
         <p class="small-note">Keys: ↑/↓ or j/k, Enter, r, q.</p>
-        <a class="text-link" href="https://github.com/rayfromroblox/portdog/releases/tag/v0.5.0">Open the private v0.5.0 release</a>
+        <a class="text-link" href="https://github.com/rayfromroblox/portdog/releases/tag/v0.7.0">Open the private v0.7.0 release</a>
       </section>
 
       <section class="page-width section privacy" id="privacy" aria-labelledby="privacy-title">
