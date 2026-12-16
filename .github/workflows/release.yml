@@ -154,6 +154,8 @@ jobs:
     name: Windows (x86_64)
     needs: verify-version
     runs-on: windows-2025
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable
@@ -188,6 +190,21 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $stage 'install.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Check user-local installer
+        shell: pwsh
+        run: |
+          $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'portdog-install-test'
+          $stage = Join-Path $env:RUNNER_TEMP 'portdog-release'
+          try {
+            & (Join-Path $stage 'install.ps1')
+            $installed = Join-Path $env:LOCALAPPDATA 'Programs\Portdog\portdog.exe'
+            if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw 'Installer did not copy portdog.exe' }
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash (Join-Path $stage 'portdog.exe')).Hash) { throw 'Installed binary differs' }
+            if ((Get-Command portdog -CommandType Application).Source -ne $installed) { throw 'Installed command is missing from PATH' }
+          } finally {
+            [Environment]::SetEnvironmentVariable('Path', $originalPath, 'User')
+          }
       - uses: actions/upload-artifact@v6
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
         with:

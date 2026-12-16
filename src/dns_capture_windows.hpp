@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dns_windows.hpp"
+#include "pktmon_stream_windows.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -76,6 +77,8 @@ class Capture {
   static constexpr std::uint64_t second = 10000000ULL;
   static constexpr std::size_t limit = 4096;
   std::vector<Socket> sockets;
+  std::map<std::string, bool> local_addresses;
+  std::map<std::tuple<std::uint16_t, std::uint64_t, std::uint16_t>, std::uint64_t> appearances;
   std::vector<Send> sends;
   std::vector<Packet> packets;
   std::map<Key, Query> queries;
@@ -84,6 +87,7 @@ class Capture {
   std::atomic<bool> stopping{false};
   std::thread worker;
   std::function<void(Event)> deliver;
+  portdog_pktmon::Stream pktmon;
   std::string test_server;
   std::atomic<unsigned> test_wire_query{0}, test_wire_response{0}, test_parse{0};
   std::atomic<unsigned> test_udp_inbound{0}, test_rcvall_inbound{0};
@@ -102,6 +106,7 @@ class Capture {
     sends.clear();
     packets.clear();
     queries.clear();
+    appearances.clear();
   }
 
   static bool local_matches(const std::string& sent, const std::string& captured) {
@@ -124,7 +129,7 @@ class Capture {
     }
   }
 
-  void open_sockets() {
+  void open_sockets(bool open_raw) {
     ULONG size = 0;
     constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
                             GAA_FLAG_SKIP_DNS_SERVER;
@@ -146,6 +151,7 @@ class Capture {
                         : static_cast<void*>(&reinterpret_cast<sockaddr_in*>(sa)->sin_addr);
         auto address = ip_text(sa->sa_family, addr);
         if (address.empty() || !seen.emplace(address, true).second) continue;
+        if (!open_raw) continue;
         SOCKET s = socket(sa->sa_family, SOCK_RAW, v6 ? IPPROTO_IPV6 : IPPROTO_IP);
         if (s == INVALID_SOCKET) {
           ++open_errors;
@@ -196,6 +202,7 @@ class Capture {
         }
       }
     }
+    local_addresses = std::move(seen);
   }
 
   bool receive_packet(const Socket& s) {
@@ -266,7 +273,15 @@ class Capture {
       if (length < 8) return true;
       udp_size = static_cast<std::size_t>(length);
     }
-    if (source.empty() || destination.empty() || udp_size < 8) return true;
+    accept_udp(now(), source, destination, udp, udp_size, s.family == AF_INET6,
+               s.address, s.inbound_only);
+    return true;
+  }
+
+  void accept_udp(std::uint64_t timestamp, const std::string& source,
+                  const std::string& destination, const BYTE* udp, std::size_t udp_size,
+                  bool v6, const std::string& local_address, bool inbound_only) {
+    if (source.empty() || destination.empty() || udp_size < 8) return;
     const auto sport = word(udp), dport = word(udp + 2), bytes = word(udp + 4);
     if (!test_server.empty() && source == test_server && sport == 53) {
       if (bytes >= 20 && bytes <= udp_size && word(udp + 8) == 0x1234) {
@@ -275,29 +290,98 @@ class Capture {
         test_response_answers = word(udp + 14);
       }
     }
-    if (bytes < 20 || bytes > udp_size) return true;
+    if (bytes < 20 || bytes > udp_size) return;
     const bool test_packet = !test_server.empty() && word(udp + 8) == 0x1234 &&
         ((destination == test_server && dport == 53) || (source == test_server && sport == 53));
     if (test_packet) {
       if (source == test_server) ++test_wire_response;
       else ++test_wire_query;
     }
-    const bool outgoing = source == s.address && dport == 53 && sport != 53;
-    const bool incoming = destination == s.address && sport == 53 && dport != 53;
-    if (s.inbound_only && !incoming) return true;
-    if (!outgoing && !incoming) return true;
+    const bool outgoing = source == local_address && dport == 53 && sport != 53;
+    const bool incoming = destination == local_address && sport == 53 && dport != 53;
+    if (inbound_only && !incoming) return;
+    if (!outgoing && !incoming) return;
     Message message;
-    if (!parse(udp + 8, bytes - 8, message) || message.response != incoming) return true;
+    if (!parse(udp + 8, bytes - 8, message) || message.response != incoming) return;
     if (test_packet && message.name == "example.com") ++test_parse;
-    const bool v6 = s.family == AF_INET6;
-    Packet packet{now(), outgoing ? endpoint(source, sport, v6) : endpoint(destination, dport, v6),
+    Packet packet{timestamp, outgoing ? endpoint(source, sport, v6) : endpoint(destination, dport, v6),
                   outgoing ? endpoint(destination, dport, v6) : endpoint(source, sport, v6),
                   std::move(message)};
     std::lock_guard<std::mutex> lock(mutex);
-    if (packet.time < unsafe_until) return true;
+    if (packet.time < unsafe_until) return;
     if (packets.size() >= limit) overflow();
     else packets.push_back(std::move(packet));
-    return true;
+  }
+
+  void receive_stream_packet(portdog_pktmon::Packet packet) {
+    if (packet.lost) {
+      std::lock_guard<std::mutex> lock(mutex);
+      overflow();
+      return;
+    }
+    if (!packet.timestamp || packet.bytes.empty()) return;
+    const BYTE* data = packet.bytes.data();
+    std::size_t size = packet.bytes.size();
+    if (packet.type == 1) {
+      if (size < 14) return;
+      auto ether_type = word(data + 12);
+      data += 14;
+      size -= 14;
+      for (unsigned tags = 0; tags < 2 && (ether_type == 0x8100 || ether_type == 0x88a8); ++tags) {
+        if (size < 4) return;
+        ether_type = word(data + 2);
+        data += 4;
+        size -= 4;
+      }
+      if (ether_type != 0x0800 && ether_type != 0x86dd) return;
+    } else if (packet.type != 3) {
+      return;
+    }
+    const bool v6 = size >= 1 && (data[0] >> 4) == 6;
+    const BYTE* udp = nullptr;
+    std::size_t udp_size = 0;
+    std::string source, destination;
+    if (v6) {
+      // Extension headers and fragments are deliberately excluded.
+      if (size < 48 || data[6] != IPPROTO_UDP) return;
+      const auto payload = static_cast<std::size_t>(word(data + 4));
+      if (payload < 8 || payload + 40 > size) return;
+      source = ip_text(AF_INET6, data + 8);
+      destination = ip_text(AF_INET6, data + 24);
+      udp = data + 40;
+      udp_size = payload;
+    } else {
+      if (size < 28 || (data[0] >> 4) != 4 || data[9] != IPPROTO_UDP) return;
+      const auto header = static_cast<std::size_t>((data[0] & 15) * 4);
+      const auto total = static_cast<std::size_t>(word(data + 2));
+      if (header < 20 || total < header + 8 || total > size || (word(data + 6) & 0x3fff))
+        return;
+      source = ip_text(AF_INET, data + 12);
+      destination = ip_text(AF_INET, data + 16);
+      udp = data + header;
+      udp_size = total - header;
+    }
+    if (source.empty() || destination.empty() || udp_size < 8) return;
+    const auto sport = word(udp), dport = word(udp + 2);
+    const bool outgoing = dport == 53 && sport != 53 && local_addresses.count(source);
+    const bool incoming = sport == 53 && dport != 53 && local_addresses.count(destination);
+    if (!outgoing && !incoming) return;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      const auto key = std::make_tuple(packet.processor, packet.group, packet.packet_count);
+      if (appearances.count(key)) return;
+      if (appearances.size() >= limit) {
+        overflow();
+        return;
+      }
+      appearances.emplace(key, now());
+    }
+    // Restrict processing to DNS and local endpoints before parsing any payload.
+    if (outgoing) {
+      accept_udp(packet.timestamp, source, destination, udp, udp_size, v6, source, false);
+    } else {
+      accept_udp(packet.timestamp, source, destination, udp, udp_size, v6, destination, true);
+    }
   }
 
   void reconcile() {
@@ -305,6 +389,9 @@ class Capture {
     const auto current = now();
     {
       std::lock_guard<std::mutex> lock(mutex);
+      std::stable_sort(packets.begin(), packets.end(), [](const Packet& a, const Packet& b) {
+        return a.time == b.time ? a.message.response < b.message.response : a.time < b.time;
+      });
       auto packet = packets.begin();
       while (packet != packets.end()) {
         if (current < packet->time || current - packet->time < 2 * second) {
@@ -344,12 +431,16 @@ class Capture {
           auto query = queries.find(key);
           if (query != queries.end()) {
             const auto q = query->second;
-            if (!q.ambiguous && p.time >= q.time && p.time - q.time <= 5 * second) {
+            const bool in_window = p.time + second / 10 >= q.time && p.time <= q.time + 5 * second;
+            if (!q.ambiguous && in_window) {
               if (!test_server.empty() && p.message.id == 0x1234 && p.message.name == "example.com")
                 ++test_paired;
               events.push_back({p.time, q.creation, q.pid, p.local, p.remote, p.message});
             }
-            queries.erase(query);
+            if (in_window || p.time > q.time + 5 * second) queries.erase(query);
+          } else if (current - p.time < 5 * second) {
+            ++packet;
+            continue;
           }
         }
         packet = packets.erase(packet);
@@ -361,6 +452,10 @@ class Capture {
         if (current < it->second.time || current - it->second.time > 8 * second) it = queries.erase(it);
         else ++it;
       }
+      for (auto it = appearances.begin(); it != appearances.end();) {
+        if (current < it->second || current - it->second > 5 * second) it = appearances.erase(it);
+        else ++it;
+      }
     }
     for (auto& event : events) deliver(std::move(event));
   }
@@ -369,30 +464,45 @@ class Capture {
   explicit Capture(std::function<void(Event)> callback) : deliver(std::move(callback)) {}
   ~Capture() {
     stopping = true;
+    pktmon.stop();
     if (worker.joinable()) worker.join();
     for (const auto& s : sockets) closesocket(s.handle);
   }
   bool start() {
     // The CI smoke test uses a fixed transaction ID and name. Never log packet contents.
     if (const char* server = std::getenv("PORTDOG_TEST_DNS_SERVER")) test_server = server;
-    open_sockets();
-    if (sockets.empty()) return false;
+    open_sockets(false);
+    if (!local_addresses.empty()) {
+      pktmon.start([this](portdog_pktmon::Packet packet) {
+        receive_stream_packet(std::move(packet));
+      });
+    }
+    if (!pktmon.running()) {
+      pktmon.stop();
+      open_sockets(true);
+    }
+    if (sockets.empty() && !pktmon.running()) return false;
     try {
       worker = std::thread([this] {
         while (!stopping) {
-          for (const auto& s : sockets) {
-            // Each socket is nonblocking, and the loop bounds work per interface.
-            for (unsigned i = 0; i < 64 && receive_packet(s); ++i) {}
+          if (!pktmon.running()) {
+            for (const auto& s : sockets) {
+              // Each socket is nonblocking, and the loop bounds work per interface.
+              for (unsigned i = 0; i < 64 && receive_packet(s); ++i) {}
+            }
           }
           reconcile();
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
       });
     } catch (...) {
+      pktmon.stop();
       return false;
     }
     return true;
   }
+  bool available() const { return pktmon.running() || !sockets.empty(); }
+  bool using_pktmon() const { return pktmon.running(); }
   void send(std::uint64_t time, DWORD pid, const std::string& local, const std::string& remote) {
     if (!worker.joinable()) return;
     std::uint64_t creation = 0;
@@ -423,13 +533,14 @@ class Capture {
     last_report = current;
     std::fprintf(stderr,
         "Windows DNS smoke counters: sockets=%zu open_errors=%u last_wsa_error=%d "
-        "receive_errors=%u last_receive_error=%d "
+        "receive_errors=%u last_receive_error=%d pktmon=%u pktmon_error=%08lx "
         "wire_query=%u wire_response=%u parsed=%u own_etw_send=%u "
         "identified=%u wildcard=%u tuple=%u matched=%u paired=%u "
         "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
         "response_size=%u response_flags=%u response_answers=%u\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
-        last_receive_error.load(), test_wire_query.load(),
+        last_receive_error.load(), pktmon.running() ? 1u : 0u,
+        static_cast<unsigned long>(pktmon.error()), test_wire_query.load(),
         test_wire_response.load(), test_parse.load(), test_etw.load(), test_etw_identity.load(),
         test_etw_wildcard.load(), test_tuple.load(), test_matched.load(), test_paired.load(),
         test_rcvall_inbound.load(), test_udp_inbound.load(), test_bad_length.load(),

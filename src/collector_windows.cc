@@ -890,7 +890,7 @@ void deliver_dns_packet(EventMonitor* monitor, portdog_dns::Event packet) {
     event.process_creation = packet.creation;
     event.pid = packet.pid;
     event.kind = packet.message.response ? "DNS RESPONSE" : "DNS QUERY";
-    event.source = "Windows raw UDP DNS + kernel UdpIp ETW";
+    event.source = "Windows packet capture + kernel UdpIp ETW";
     event.direction = packet.message.response ? "ingress" : "egress";
     event.protocol = "DNS";
     event.family = packet.local.front() == '[' ? "IPv6" : "IPv4";
@@ -1155,9 +1155,18 @@ EventBatch poll_event_capture() {
   }
   batch.coverage = rust::String(rust_string(batch.coverage) +
       " UDP socket tables expose no remote peer; send events show observed destinations.");
-  batch.coverage = rust::String(rust_string(batch.coverage) + (monitor.packet_capture_active
-      ? " Passive DNS correlates observed A/AAAA UDP with unique recent ETW sends on available initially active non-loopback interfaces (up to 32 addresses). IPv6 link-local, fragmented IPv4, TCP and encrypted DNS are excluded; DNS service traffic identifies the service."
-      : " Passive DNS process correlation is unavailable; raw capture requires Administrator access and an active supported interface."));
+  const bool dns_available = monitor.packet_capture_active && monitor.packet_capture &&
+                             monitor.packet_capture->available();
+  if (dns_available) {
+    batch.coverage = rust::String(rust_string(batch.coverage) +
+        (monitor.packet_capture->using_pktmon() ? " Windows Packet Monitor streaming is active."
+                                                : " Raw socket capture is active with limited inbound visibility."));
+    batch.coverage = rust::String(rust_string(batch.coverage) +
+        " Passive DNS correlates A/AAAA UDP with unique recent ETW sends on initially active non-loopback interfaces (up to 32 addresses). IPv6 link-local, fragmented IPv4, TCP and encrypted DNS are excluded; DNS service traffic identifies the service.");
+  } else {
+    batch.coverage = rust::String(rust_string(batch.coverage) +
+        " Passive DNS process correlation is unavailable; capture requires Administrator access and a supported interface.");
+  }
   const auto parents = parent_process_ids();
   const auto names = process_names();
   std::unordered_map<DWORD, ProcessInfo> process_cache;
