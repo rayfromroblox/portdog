@@ -48,6 +48,12 @@ fn main() {
             collector.file("src/collector_macos.cc");
             println!("cargo:rustc-link-lib=proc");
         }
+        "windows" => {
+            collector.file("src/collector_windows.cc");
+            for library in ["iphlpapi", "ws2_32", "advapi32", "tdh"] {
+                println!("cargo:rustc-link-lib={library}");
+            }
+        }
         _ => panic!("Portdog does not support target OS {target_os}"),
     }
     collector.compile("portdog-collector");
@@ -59,6 +65,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/collector_linux.cc");
     println!("cargo:rerun-if-changed=src/collector_linux.bpf.c");
     println!("cargo:rerun-if-changed=src/collector_macos.cc");
+    println!("cargo:rerun-if-changed=src/collector_windows.cc");
+    println!("cargo:rerun-if-changed=src/dns_windows.hpp");
+    println!("cargo:rerun-if-changed=src/dns_capture_windows.hpp");
     println!("cargo:rerun-if-changed=include/portdog/collector.hpp");
     println!("cargo:rerun-if-changed=include/portdog/events.h");
 }
