@@ -97,7 +97,7 @@ class Capture {
   std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
   std::atomic<unsigned> test_local_match{0}, test_remote_match{0}, test_clock_fallback{0};
   std::atomic<unsigned> test_layout{0}, test_metadata_offset{0}, test_packet_offset{0}, test_data_size{0};
-  std::atomic<std::uint64_t> test_metadata_tail32{0};
+  std::atomic<bool> test_layout_reported{false};
   std::atomic<std::int64_t> test_stream_skew_ms{0}, test_send_skew_ms{0};
   std::atomic<unsigned> receive_errors{0};
   std::atomic<int> last_receive_error{0};
@@ -387,7 +387,12 @@ class Capture {
       test_metadata_offset = packet.metadata_offset;
       test_packet_offset = packet.packet_offset;
       test_data_size = packet.data_size;
-      test_metadata_tail32 = packet.metadata_tail32;
+      if (!test_layout_reported.exchange(true)) {
+        std::fprintf(stderr, "Windows DNS smoke Pktmon layout: timestamp_offset=%u "
+                     "metadata_offset=%u packet_offset=%u data_size=%u\n",
+                     packet.timestamp_layout, packet.metadata_offset, packet.packet_offset,
+                     packet.data_size);
+      }
     }
     // Reject delayed packets with plausible wall-clock timestamps. Only use
     // receive time when the timestamp cannot represent a modern FILETIME.
@@ -583,7 +588,7 @@ class Capture {
         "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
         "response_size=%u response_flags=%u response_answers=%u "
         "local_match=%u remote_match=%u clock_fallback=%u stream_skew_ms=%lld send_skew_ms=%lld "
-        "layout=%u metadata_offset=%u packet_offset=%u data_size=%u metadata_tail32=%016llx\n",
+        "layout=%u metadata_offset=%u packet_offset=%u data_size=%u\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
         last_receive_error.load(), pktmon.running() ? 1u : 0u,
         static_cast<unsigned long>(pktmon.error()), test_wire_query.load(),
@@ -595,8 +600,7 @@ class Capture {
         test_remote_match.load(), test_clock_fallback.load(),
         static_cast<long long>(test_stream_skew_ms.load()),
         static_cast<long long>(test_send_skew_ms.load()), test_layout.load(),
-        test_metadata_offset.load(), test_packet_offset.load(), test_data_size.load(),
-        static_cast<unsigned long long>(test_metadata_tail32.load()));
+        test_metadata_offset.load(), test_packet_offset.load(), test_data_size.load());
   }
 };
 

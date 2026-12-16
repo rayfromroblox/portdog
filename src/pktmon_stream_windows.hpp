@@ -21,7 +21,6 @@ struct Packet {
   std::uint16_t packet_count = 0, appearance_count = 0;
   std::uint16_t timestamp_layout = 0;
   std::uint32_t metadata_offset = 0, packet_offset = 0, data_size = 0;
-  std::uint64_t metadata_tail32 = 0;
   std::uint64_t group = 0, timestamp = 0, lost = 0;
 };
 
@@ -299,7 +298,6 @@ class Stream {
       packet.metadata_offset = descriptor->metadata_offset;
       packet.packet_offset = descriptor->packet_offset;
       packet.data_size = descriptor->size;
-      if (available >= 40) std::memcpy(&packet.metadata_tail32, raw + 32, sizeof(UINT64));
       packet.lost = self.pending_loss_.exchange(0);
       self.callback_(std::move(packet));
     } catch (...) {
