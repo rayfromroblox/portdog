@@ -166,16 +166,20 @@ std::vector<Row> sockets() {
 using Key = std::pair<uint32_t, int>;
 struct Capture {
   std::mutex mutex;
-  pid_t child = -1;
-  int output = -1, errors = -1;
-  bool started = false, ready = false;
+  pid_t child = -1, tcp_child = -1;
+  int output = -1, errors = -1, tcp_output = -1, tcp_errors = -1;
+  bool started = false, ready = false, tcp_ready = false, tcp_failed = false;
+  uint64_t scan_ms = 0;
+  std::string tcp_pending;
   std::string pending, error_pending, error;
   std::map<Key, Row> previous;
+  std::map<std::pair<std::string, std::string>, Key> tcp_index;
   std::chrono::steady_clock::time_point last_scan;
   ~Capture() {
-    if (child > 0) { kill(child, SIGTERM); while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {} }
-    if (output >= 0) close(output);
-    if (errors >= 0) close(errors);
+    for (pid_t pid : {child, tcp_child}) {
+      if (pid > 0) { kill(pid, SIGTERM); while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} }
+    }
+    for (int fd : {output, errors, tcp_output, tcp_errors}) if (fd >= 0) close(fd);
   }
 };
 Capture &capture() { static Capture value; return value; }
@@ -224,7 +228,8 @@ std::string trace_program() {
     const char *length = call == "connect" ? "arg2" : "arg5";
     const char operation = call == "connect" ? 'C' : 'S';
     for (int size : {16, 28}) {
-      program << "syscall::" << call << ":entry /" << address << " != 0 && " << length
+      program << "syscall::" << call << "*:entry /(probefunc == \"" << call
+              << "\" || probefunc == \"" << call << "_nocancel\") && " << address << " != 0 && " << length
               << (size == 16 ? " >= 16 && " : " >= 28 && ") << length
               << (size == 16 ? " < 28" : " >= 28") << "/ { "
               << "this->sa = (uint8_t *)copyin(" << address << ", " << size << "); "
@@ -235,16 +240,17 @@ std::string trace_program() {
       for (int i = 0; i < size; ++i) program << ", this->sa[" << i << "]";
       program << "); printf(\"\\n\"); }\n";
     }
-    program << "syscall::" << call << ":entry /" << address << " == 0 || " << length
-            << " < 16/ { printf(\"%llu|%d|%d|" << operation
+    program << "syscall::" << call << "*:entry /(probefunc == \"" << call
+            << "\" || probefunc == \"" << call << "_nocancel\") && (" << address << " == 0 || " << length
+            << " < 16)/ { printf(\"%llu|%d|%d|" << operation
             << "|\\n\", walltimestamp / 1000000, pid, (int)arg0); }\n";
   }
   // Track only sockets addressed to the DNS service. Payload capture is bounded
   // to the first 256 bytes of UDP-style sendto/recvfrom calls.
-  program << "syscall::connect:entry,syscall::sendto:entry "
-             "/((probefunc == \"connect\" && arg1 != 0 && arg2 >= 4) || "
-             "(probefunc == \"sendto\" && arg4 != 0 && arg5 >= 4))/ { "
-             "this->addr = (uint8_t *)copyin(probefunc == \"connect\" ? arg1 : arg4, 4); "
+  program << "syscall::connect*:entry,syscall::sendto*:entry "
+             "/(((probefunc == \"connect\" || probefunc == \"connect_nocancel\") && arg1 != 0 && arg2 >= 4) || "
+             "((probefunc == \"sendto\" || probefunc == \"sendto_nocancel\") && arg4 != 0 && arg5 >= 4))/ { "
+             "this->addr = (uint8_t *)copyin((probefunc == \"connect\" || probefunc == \"connect_nocancel\") ? arg1 : arg4, 4); "
              "dnsfd[pid, (int)arg0] = (this->addr[2] == 0 && this->addr[3] == 53 && "
              "(this->addr[1] == 2 || this->addr[1] == 30)) ? 1 : 0; }\n";
   auto payload = [&program](const char *pointer, const char *length, char kind) {
@@ -265,11 +271,11 @@ std::string trace_program() {
     }
     program << "printf(\"\\n\"); ";
   };
-  program << "syscall::sendto:entry /dnsfd[pid, (int)arg0] && arg1 != 0 && arg2 > 0/ { ";
+  program << "syscall::sendto*:entry /(probefunc == \"sendto\" || probefunc == \"sendto_nocancel\") && dnsfd[pid, (int)arg0] && arg1 != 0 && arg2 > 0/ { ";
   payload("arg1", "arg2", 'Q');
   program << "}\n";
-  program << "syscall::recvfrom:entry { self->buf = arg1; self->fd = (int)arg0; }\n";
-  program << "syscall::recvfrom:return /self->buf != 0 && errno == 0 && (int64_t)arg0 > 0 && dnsfd[pid, self->fd]/ { ";
+  program << "syscall::recvfrom*:entry /(probefunc == \"recvfrom\" || probefunc == \"recvfrom_nocancel\")/ { self->buf = arg1; self->fd = (int)arg0; }\n";
+  program << "syscall::recvfrom*:return /(probefunc == \"recvfrom\" || probefunc == \"recvfrom_nocancel\") && self->buf != 0 && errno == 0 && (int64_t)arg0 > 0 && dnsfd[pid, self->fd]/ { ";
   payload("self->buf", "arg0", 'A');
   program << "self->buf = 0; }\n";
   // Track newly created Internet sockets so a close can be reported after the
@@ -313,6 +319,115 @@ std::string traced_endpoint(const std::string &hex, std::string &family) {
     return endpoint(&addr.sin6_addr, AF_INET6, addr.sin6_port);
   }
   return {};
+}
+
+// XNU exposes raw SDT arguments: inpcb, tcpcb and the proposed new state.
+// Kernel CTF may be unavailable, so this runs in a separate optional DTrace.
+std::string tcp_trace_program() {
+  std::ostringstream p;
+  p << "BEGIN { printf(\"TCP_READY\\n\"); }\n"
+       "tcp:::state-change /arg1 != 0 && arg2 != 0/ { "
+       "this->inp = (struct inpcb *)arg1; this->tp = (struct tcpcb *)arg2; "
+       "this->family = (this->inp->inp_vflag & 1) ? 4 : 6; "
+       "this->lp = this->inp->inp_lport; this->rp = this->inp->inp_fport; "
+       "this->l = (uint8_t *)&this->inp->inp_dependladdr.inp6_local; "
+       "this->r = (uint8_t *)&this->inp->inp_dependfaddr.inp6_foreign; "
+       "printf(\"%llu|%d|%d|%d|%d|%d|\", walltimestamp / 1000000, "
+       "this->family, ((this->lp & 255) << 8) | ((this->lp >> 8) & 255), "
+       "((this->rp & 255) << 8) | ((this->rp >> 8) & 255), this->tp->t_state, (int)arg3); ";
+  for (const char *address : {"this->l", "this->r"}) {
+    p << "printf(\"";
+    for (int i = 0; i < 16; ++i) p << "%02x";
+    p << "\"";
+    for (int i = 0; i < 16; ++i) p << ", " << address << "[" << i << "]";
+    p << "); ";
+  }
+  p << "printf(\"\\n\"); }\n";
+  return p.str();
+}
+
+bool spawn_trace(const std::string &program, pid_t &child, int &output, int &errors, std::string &error) {
+  int out[2], err[2];
+  if (pipe(out) != 0) { error = "Cannot create DTrace output pipe"; return false; }
+  if (pipe(err) != 0) { close(out[0]); close(out[1]); error = "Cannot create DTrace error pipe"; return false; }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
+  for (int fd : {out[0], out[1], err[0], err[1]}) posix_spawn_file_actions_addclose(&actions, fd);
+  char *args[] = {const_cast<char *>("/usr/sbin/dtrace"), const_cast<char *>("-q"),
+                  const_cast<char *>("-n"), const_cast<char *>(program.c_str()), nullptr};
+  int result = posix_spawn(&child, args[0], &actions, nullptr, args, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(out[1]); close(err[1]);
+  if (result != 0) {
+    close(out[0]); close(err[0]); child = -1;
+    error = std::string("Cannot start DTrace: ") + strerror(result);
+    return false;
+  }
+  output = out[0]; errors = err[0];
+  fcntl(output, F_SETFL, fcntl(output, F_GETFL) | O_NONBLOCK);
+  fcntl(errors, F_SETFL, fcntl(errors, F_GETFL) | O_NONBLOCK);
+  return true;
+}
+
+void index_tcp(Capture &c) {
+  c.tcp_index.clear();
+  for (const auto &[key, row] : c.previous) {
+    if (row.protocol != "TCP") continue;
+    auto [it, inserted] = c.tcp_index.emplace(std::make_pair(row.local, row.remote), key);
+    if (!inserted) {
+      if (!it->second.first) continue;
+      const auto &other = c.previous.at(it->second);
+      if (other.owner.pid != row.owner.pid || other.socket != row.socket) it->second = {0, -1};
+    }
+  }
+}
+
+void tcp_event(EventBatch &batch, const std::string &line, const Capture &c) {
+  std::istringstream input(line);
+  unsigned long long ms;
+  int family, local_port, remote_port, old_state, new_state;
+  char bar;
+  if (!(input >> ms >> bar >> family >> bar >> local_port >> bar >> remote_port
+              >> bar >> old_state >> bar >> new_state >> bar) ||
+      (family != 4 && family != 6) || local_port < 0 || local_port > 65535 ||
+      remote_port < 0 || remote_port > 65535) return;
+  std::string addresses;
+  if (!(input >> addresses) || addresses.size() != 64) return;
+  unsigned char bytes[32];
+  for (size_t i = 0; i < sizeof(bytes); ++i) {
+    unsigned value;
+    if (sscanf(addresses.substr(i * 2, 2).c_str(), "%2x", &value) != 1) return;
+    bytes[i] = static_cast<unsigned char>(value);
+  }
+  const int af = family == 4 ? AF_INET : AF_INET6;
+  Row row;
+  row.fd = -1;
+  row.protocol = "TCP";
+  row.family = family == 4 ? "IPv4" : "IPv6";
+  row.local = endpoint(bytes + (family == 4 ? 12 : 0), af, htons(local_port));
+  row.remote = endpoint(bytes + 16 + (family == 4 ? 12 : 0), af, htons(remote_port));
+  // TCP probes can fire on interrupt threads. Only attach an owner when a
+  // unique earlier socket sample still matches the live socket identity.
+  if (ms >= c.scan_ms) {
+    const Row *match = nullptr;
+    auto indexed = c.tcp_index.find({row.local, row.remote});
+    if (indexed != c.tcp_index.end() && indexed->second.first) match = &c.previous.at(indexed->second);
+    if (match && match->socket) {
+      Owner owner = owner_for(match->owner.pid);
+      Row live;
+      if (owner.start == match->owner.start && socket_row(owner.pid, match->fd, owner, live) &&
+          live.socket == match->socket && live.local == row.local && live.remote == row.remote) {
+        row.owner = std::move(owner);
+        row.fd = match->fd;
+      }
+    }
+  }
+  const char *direction = new_state == TSI_S_SYN_SENT ? "egress" :
+                          new_state == TSI_S_SYN_RECEIVED ? "ingress" : "unknown";
+  batch.events.push_back(event_for(row, "TCP STATE", "tcp:state-change", direction,
+                                   std::string(tcp_state(old_state)) + " -> " + tcp_state(new_state), ms));
 }
 
 uint16_t dns_u16(const std::vector<unsigned char> &data, size_t offset) {
@@ -432,28 +547,11 @@ rust::String start_event_capture() {
   c.started = true;
   for (const auto &row : sockets()) c.previous[{row.owner.pid, row.fd}] = row;
   c.last_scan = std::chrono::steady_clock::now();
-  int out[2], err[2];
-  if (pipe(out) != 0) { c.error = "Cannot create DTrace output pipe"; return rust::String(c.error); }
-  if (pipe(err) != 0) { close(out[0]); close(out[1]); c.error = "Cannot create DTrace error pipe"; return rust::String(c.error); }
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
-  for (int fd : {out[0], out[1], err[0], err[1]}) posix_spawn_file_actions_addclose(&actions, fd);
-  std::string program = trace_program();
-  char *args[] = {const_cast<char *>("/usr/sbin/dtrace"), const_cast<char *>("-q"),
-                  const_cast<char *>("-n"), program.data(), nullptr};
-  int result = posix_spawn(&c.child, args[0], &actions, nullptr, args, environ);
-  posix_spawn_file_actions_destroy(&actions);
-  close(out[1]); close(err[1]);
-  if (result != 0) {
-    close(out[0]); close(err[0]); c.child = -1;
-    c.error = std::string("Cannot start DTrace: ") + strerror(result);
-    return rust::String(c.error);
-  }
-  c.output = out[0]; c.errors = err[0];
-  fcntl(c.output, F_SETFL, fcntl(c.output, F_GETFL) | O_NONBLOCK);
-  fcntl(c.errors, F_SETFL, fcntl(c.errors, F_GETFL) | O_NONBLOCK);
+  c.scan_ms = now_ms();
+  index_tcp(c);
+  if (!spawn_trace(trace_program(), c.child, c.output, c.errors, c.error)) return rust::String(c.error);
+  std::string tcp_error;
+  spawn_trace(tcp_trace_program(), c.tcp_child, c.tcp_output, c.tcp_errors, tcp_error);
   return rust::String();
 }
 
@@ -461,7 +559,6 @@ EventBatch poll_event_capture() {
   auto &c = capture();
   std::lock_guard<std::mutex> lock(c.mutex);
   EventBatch batch {};
-  batch.coverage = "TCP transitions sampled from process sockets; short-lived states may be missed. DTrace syscall visibility excludes SIP-protected processes. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
   if (!c.started) {
     batch.coverage = "Event capture has not started.";
     return batch;
@@ -538,13 +635,33 @@ EventBatch poll_event_capture() {
     if (operation == 'C') batch.events.push_back(event_for(observed, "CONNECT ATTEMPT", "dtrace:syscall:connect", "egress", "attempt", ms));
     if (operation == 'S') batch.events.push_back(event_for(observed, "SENDTO", "dtrace:syscall:sendto", "egress", "send attempt", ms));
   }
+  if (c.tcp_output >= 0) c.tcp_pending += read_available(c.tcp_output);
+  if (c.tcp_errors >= 0) {
+    const auto messages = read_available(c.tcp_errors);
+    if (messages.find("error on enabled probe") != std::string::npos ||
+        messages.find("failed to") != std::string::npos) {
+      c.tcp_failed = true;
+      c.tcp_ready = false;
+      if (c.tcp_child > 0) kill(c.tcp_child, SIGTERM);
+    }
+  }
+  if (c.tcp_child > 0 && waitpid(c.tcp_child, nullptr, WNOHANG) == c.tcp_child) {
+    c.tcp_child = -1;
+    c.tcp_ready = false;
+  }
+  while ((end = c.tcp_pending.find('\n')) != std::string::npos) {
+    const std::string line = c.tcp_pending.substr(0, end);
+    c.tcp_pending.erase(0, end + 1);
+    if (line == "TCP_READY") { c.tcp_ready = c.tcp_child > 0 && !c.tcp_failed; continue; }
+    if (c.tcp_ready) tcp_event(batch, line, c);
+  }
   const auto now = std::chrono::steady_clock::now();
   if (now - c.last_scan >= std::chrono::milliseconds(450)) {
     std::map<Key, Row> current;
     for (auto &row : sockets()) current[{row.owner.pid, row.fd}] = std::move(row);
     for (const auto &[key, row] : current) {
       auto old = c.previous.find(key);
-      if (old != c.previous.end() && row.protocol == "TCP" && old->second.protocol == "TCP" &&
+      if (!c.tcp_ready && old != c.previous.end() && row.protocol == "TCP" && old->second.protocol == "TCP" &&
           row.owner.start == old->second.owner.start && row.socket && row.socket == old->second.socket &&
           row.local == old->second.local && row.remote == old->second.remote && row.state != old->second.state) {
         batch.events.push_back(event_for(row, "TCP STATE", "macos:socket-sample", "unknown",
@@ -552,10 +669,20 @@ EventBatch poll_event_capture() {
       }
     }
     c.previous = std::move(current);
+    index_tcp(c);
     c.last_scan = std::chrono::steady_clock::now();
+    c.scan_ms = now_ms();
   }
   batch.error = rust::String(c.error);
-  if (!c.ready || c.child <= 0 || !c.error.empty()) batch.coverage = "TCP transitions sampled from process sockets; DTrace syscall capture is unavailable, starting, or reporting errors. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
+  if (!c.ready && c.child > 0 && c.error.empty()) return batch;
+  std::string coverage = c.tcp_ready
+      ? "TCP state changes use the XNU TCP DTrace provider; owners may be unavailable for short-lived sockets. "
+      : "TCP transitions are sampled from process sockets; short-lived states may be missed. ";
+  coverage += c.ready && c.child > 0 && c.error.empty()
+      ? "DTrace syscall capture is active. "
+      : "DTrace syscall capture is unavailable, starting, or reporting errors. ";
+  coverage += "SIP-protected processes may be invisible. DNS is limited to direct port 53 sendto/recvfrom payloads up to 256 bytes; resolver services and encrypted DNS cannot be attributed to the requesting process.";
+  batch.coverage = rust::String(coverage);
   return batch;
 }
 
