@@ -269,9 +269,7 @@ mod portable_tests {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    #[test]
-    #[ignore = "requires elevated native event tracing"]
-    fn captures_native_tcp_connect() {
+    fn wait_for_native_capture() {
         use std::time::{Duration, Instant};
 
         assert_eq!(super::start_event_capture(), None);
@@ -288,6 +286,15 @@ mod portable_tests {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    #[ignore = "requires elevated native event tracing"]
+    fn captures_native_tcp_connect() {
+        use std::time::{Duration, Instant};
+
+        wait_for_native_capture();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let remote = listener.local_addr().unwrap().to_string();
         let _client = TcpStream::connect(&remote).unwrap();
@@ -307,6 +314,54 @@ mod portable_tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         panic!("no attributed TCP connect event for {remote}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires elevated DTrace and a local DNS port"]
+    fn captures_native_dns_evidence() {
+        use std::time::{Duration, Instant};
+
+        wait_for_native_capture();
+        let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 53)).unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let responder = std::thread::spawn(move || {
+            let mut packet = [0u8; 512];
+            let (length, peer) = server.recv_from(&mut packet).unwrap();
+            packet[2] = 0x81;
+            packet[3] = 0x80;
+            packet[7] = 1;
+            let mut answer = packet[..length].to_vec();
+            answer.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 5]);
+            server.send_to(&answer, peer).unwrap();
+        });
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x04test\x00\x00\x01\x00\x01";
+        client.send_to(query, (Ipv4Addr::LOCALHOST, 53)).unwrap();
+        client.recv_from(&mut [0u8; 512]).unwrap();
+        responder.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            let batch = super::poll_events();
+            assert!(batch.error.is_none(), "{:?}", batch.error);
+            if batch.events.iter().any(|event| {
+                event.pid == std::process::id()
+                    && event.kind == "DNS RESPONSE"
+                    && event.domain.as_deref() == Some("example.test")
+                    && event.resolved_ip.as_deref() == Some("203.0.113.5")
+                    && event.dns_ttl == 60
+            }) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("no attributed local DNS response with TTL");
     }
 }
 

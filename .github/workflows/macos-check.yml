@@ -31,3 +31,4 @@ jobs:
           print(next(a["executable"] for a in artifacts if a.get("reason") == "compiler-artifact" and a.get("profile", {}).get("test") and a.get("executable")))
           ')"
           sudo -n "$binary" --ignored --exact collector::portable_tests::captures_native_tcp_connect
+          sudo -n "$binary" --ignored --exact collector::portable_tests::captures_native_dns_evidence
