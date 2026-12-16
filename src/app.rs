@@ -193,7 +193,11 @@ impl App {
 
         event.domain = Some(domain.clone());
         event.resolved_ip = Some(resolved_ip.clone());
-        event.domain_evidence = Some(format!("DNS response observed (TTL {}s).", event.dns_ttl));
+        event.domain_evidence = Some(if event.dns_ttl == 0 {
+            "DNS response observed; no usable TTL.".to_owned()
+        } else {
+            format!("DNS response observed (TTL {}s).", event.dns_ttl)
+        });
 
         if event.pid == 0
             || event.process_start_ticks == 0
@@ -731,6 +735,23 @@ mod tests {
 
         app.observe_event(outbound_event(100, 1_600));
         assert_eq!(app.events.back().unwrap().alert, None);
+    }
+
+    #[test]
+    fn dns_without_usable_ttl_does_not_name_a_connection() {
+        let mut app = app();
+        app.observe_event(dns_answer(100, "example.test", "203.0.113.5", 1_000, 0));
+        assert!(
+            app.events
+                .back()
+                .unwrap()
+                .domain_evidence
+                .as_deref()
+                .unwrap()
+                .contains("no usable TTL")
+        );
+        app.observe_event(outbound_event(100, 1_500));
+        assert_eq!(app.events.back().unwrap().domain, None);
     }
 
     #[test]

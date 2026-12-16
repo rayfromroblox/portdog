@@ -37,20 +37,28 @@ fn build_bpf(out_dir: &Path) {
 fn main() {
     let out_dir = env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo");
     let out_dir = Path::new(&out_dir);
-    build_bpf(out_dir);
-
-    cxx_build::bridge("src/collector.rs")
-        .file("src/collector_linux.cc")
-        .include("include")
-        .include(out_dir)
-        .std("c++17")
-        .compile("portdog-collector");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo sets the target OS");
+    let mut collector = cxx_build::bridge("src/collector.rs");
+    collector.include("include").std("c++17");
+    match target_os.as_str() {
+        "linux" => {
+            build_bpf(out_dir);
+            collector.file("src/collector_linux.cc").include(out_dir);
+            println!("cargo:rustc-link-lib=bpf");
+            println!("cargo:rerun-if-env-changed=PORTDOG_BPF_CLANG");
+        }
+        "macos" => {
+            collector.file("src/collector_macos.cc");
+            println!("cargo:rustc-link-lib=proc");
+        }
+        _ => panic!("Portdog does not support target OS {target_os}"),
+    }
+    collector.compile("portdog-collector");
 
     println!("cargo:rerun-if-changed=src/collector.rs");
     println!("cargo:rerun-if-changed=src/collector_linux.cc");
     println!("cargo:rerun-if-changed=src/collector_linux.bpf.c");
+    println!("cargo:rerun-if-changed=src/collector_macos.cc");
     println!("cargo:rerun-if-changed=include/portdog/collector.hpp");
     println!("cargo:rerun-if-changed=include/portdog/events.h");
-    println!("cargo:rerun-if-env-changed=PORTDOG_BPF_CLANG");
-    println!("cargo:rustc-link-lib=bpf");
 }
