@@ -1,5 +1,5 @@
 pkgname=portdog
-pkgver=0.7.1
+pkgver=0.7.2
 pkgrel=1
 pkgdesc='Local read-only Linux network activity TUI'
 arch=('x86_64')
