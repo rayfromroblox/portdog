@@ -96,6 +96,7 @@ class Capture {
   std::atomic<unsigned> test_etw{0}, test_etw_identity{0}, test_etw_wildcard{0};
   std::atomic<unsigned> test_tuple{0}, test_matched{0}, test_paired{0};
   std::atomic<unsigned> test_local_match{0}, test_remote_match{0}, test_clock_fallback{0};
+  std::atomic<unsigned> test_overflows{0}, test_rejected_sends{0}, test_queued_sends{0};
   std::atomic<unsigned> test_layout{0}, test_metadata_offset{0}, test_packet_offset{0}, test_data_size{0};
   std::atomic<bool> test_layout_reported{false};
   std::atomic<std::int64_t> test_stream_skew_ms{0}, test_send_skew_ms{0};
@@ -111,6 +112,7 @@ class Capture {
   }
 
   void overflow() {
+    if (!test_server.empty()) ++test_overflows;
     unsafe_until = now() + 8 * second;
     sends.clear();
     packets.clear();
@@ -570,9 +572,15 @@ class Capture {
       if (local.rfind("0.0.0.0:", 0) == 0) ++test_etw_wildcard;
     }
     std::lock_guard<std::mutex> lock(mutex);
-    if (time < unsafe_until) return;
+    if (time < unsafe_until) {
+      if (!test_server.empty()) ++test_rejected_sends;
+      return;
+    }
     if (sends.size() >= limit) overflow();
-    else sends.push_back({time, creation, pid, local, remote});
+    else {
+      sends.push_back({time, creation, pid, local, remote});
+      if (!test_server.empty()) ++test_queued_sends;
+    }
   }
   void report_test_progress() {
     if (test_server.empty()) return;
@@ -588,7 +596,8 @@ class Capture {
         "rcvall_inbound=%u udp_inbound=%u bad_length=%u fragment=%u "
         "response_size=%u response_flags=%u response_answers=%u "
         "local_match=%u remote_match=%u clock_fallback=%u stream_skew_ms=%lld send_skew_ms=%lld "
-        "layout=%u metadata_offset=%u packet_offset=%u data_size=%u\n",
+        "layout=%u metadata_offset=%u packet_offset=%u data_size=%u "
+        "overflows=%u rejected_sends=%u queued_sends=%u\n",
         sockets.size(), open_errors, last_open_error, receive_errors.load(),
         last_receive_error.load(), pktmon.running() ? 1u : 0u,
         static_cast<unsigned long>(pktmon.error()), test_wire_query.load(),
@@ -600,7 +609,8 @@ class Capture {
         test_remote_match.load(), test_clock_fallback.load(),
         static_cast<long long>(test_stream_skew_ms.load()),
         static_cast<long long>(test_send_skew_ms.load()), test_layout.load(),
-        test_metadata_offset.load(), test_packet_offset.load(), test_data_size.load());
+        test_metadata_offset.load(), test_packet_offset.load(), test_data_size.load(),
+        test_overflows.load(), test_rejected_sends.load(), test_queued_sends.load());
   }
 };
 
