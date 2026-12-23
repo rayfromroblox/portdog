@@ -19,4 +19,5 @@ test -x "$binary" || { printf 'Missing macOS binary: %s\n' "$binary" >&2; exit 1
 mkdir -p "$output_dir"
 cp "$binary" "$stage/portdog"
 cp "$project_root/README.md" "$stage/README.md"
-tar -czf "$output_dir/portdog-${version}-macos-${arch}.tar.gz" -C "$stage" portdog README.md
+cp "$project_root/LICENSE" "$stage/LICENSE"
+tar -czf "$output_dir/portdog-${version}-macos-${arch}.tar.gz" -C "$stage" portdog README.md LICENSE

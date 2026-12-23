@@ -1,0 +1,516 @@
+:root {
+  color-scheme: light;
+  --ink: #303023;
+  --gold: #beae26;
+  --teal: #4b9797;
+  --teal-dark: #2d6666;
+  --amber: #be892b;
+  --green: #759969;
+  --green-dark: #4f6947;
+  --rule: #303023;
+  font-family: Verdana, Arial, sans-serif;
+  background: #ffffff;
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: #ffffff;
+}
+
+body {
+  min-width: 320px;
+  margin: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+::selection {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+a {
+  color: var(--teal-dark);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+a:visited {
+  color: var(--green-dark);
+}
+
+a:hover {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+a:active {
+  color: var(--teal-dark);
+}
+
+a:focus-visible {
+  outline: 3px dotted var(--teal-dark);
+  outline-offset: 3px;
+}
+
+.page-width {
+  width: min(100% - 40px, 1100px);
+  margin-inline: auto;
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  left: 8px;
+  padding: 8px 12px;
+  transform: translateY(-150%);
+  border: 2px solid var(--ink);
+  background: var(--gold);
+  color: var(--ink);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+.site-header {
+  width: min(100% - 40px, 1100px);
+  min-height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0 auto;
+  border-bottom: 2px solid var(--gold);
+}
+
+.wordmark {
+  color: var(--ink);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+
+.wordmark:visited {
+  color: var(--ink);
+}
+
+.release-tag {
+  padding: 3px 6px;
+  border: 1px solid var(--amber);
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+nav a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 54px);
+  padding-block: clamp(26px, 5vw, 60px) 34px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.hero-copy,
+.hero-shot,
+.example-copy,
+.event-shot,
+.install-grid > div {
+  min-width: 0;
+}
+
+h1,
+h2,
+h3,
+p,
+figure {
+  margin-top: 0;
+}
+
+h1,
+h2 {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+h1 {
+  max-width: 12ch;
+  margin-bottom: 16px;
+  font-size: clamp(2.7rem, 6.2vw, 5.2rem);
+  letter-spacing: -0.025em;
+  line-height: 0.98;
+}
+
+h2 {
+  margin-bottom: 16px;
+  font-size: clamp(2rem, 4vw, 3rem);
+  line-height: 1.05;
+}
+
+h3 {
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: 1rem;
+}
+
+.hero-lede {
+  max-width: 38ch;
+  margin-bottom: 20px;
+  font-size: clamp(1rem, 1.5vw, 1.16rem);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin-bottom: 20px;
+}
+
+.text-link {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 4px;
+}
+
+.button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--gold);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.button:visited {
+  color: var(--gold);
+}
+
+.button:hover,
+.button:focus-visible {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+.principles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+  color: var(--green-dark);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.hero-shot {
+  margin: 0;
+  padding: 6px;
+  border: 3px double var(--gold);
+  background: #000000;
+}
+
+.hero-shot img,
+.event-shot img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+figcaption {
+  padding: 6px 2px 0;
+  background: #ffffff;
+  color: #333333;
+  font-size: 0.78rem;
+}
+
+.section {
+  padding-block: 28px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.feature-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--teal);
+  border-bottom: 1px solid var(--teal);
+  list-style: none;
+}
+
+.feature-list li {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+}
+
+.feature-list li + li {
+  padding-left: 18px;
+  border-left: 1px solid var(--green);
+}
+
+.feature-list strong {
+  color: var(--green-dark);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+}
+
+.feature-list span {
+  max-width: 30ch;
+  font-size: 0.94rem;
+}
+
+.use-case {
+  margin: 12px 0 0;
+  color: var(--green-dark);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.small-note {
+  margin: 12px 0 0;
+  color: #333333;
+  font-size: 0.82rem;
+}
+
+.example {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  align-items: center;
+  gap: 28px;
+}
+
+.example-copy p {
+  max-width: 56ch;
+  margin-bottom: 8px;
+}
+
+pre {
+  max-width: 100%;
+  margin: 0 0 12px;
+  padding: 12px;
+  overflow-x: auto;
+  border: 2px solid var(--teal);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 0.86rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre code {
+  font: inherit;
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.command-row pre {
+  min-width: 0;
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.copy-button {
+  min-width: 78px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 2px solid var(--ink);
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.copy-button:hover,
+.copy-button:focus-visible {
+  background: var(--ink);
+  color: var(--gold);
+}
+
+.copy-button:focus-visible {
+  outline: 3px dotted var(--teal-dark);
+  outline-offset: 3px;
+}
+
+.event-shot {
+  margin: 0;
+  padding: 5px;
+  border: 2px solid var(--amber);
+  background: #000000;
+}
+
+.event-image-link {
+  display: block;
+  line-height: 0;
+}
+
+.event-image-link:hover {
+  background: transparent;
+}
+
+.event-shot figcaption {
+  background: #ffffff;
+}
+
+.install-note {
+  max-width: 76ch;
+  margin-bottom: 18px;
+}
+
+.install-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.install-grid pre {
+  margin-bottom: 0;
+}
+
+.run-note {
+  margin: 16px 0 8px;
+}
+
+.run-commands {
+  margin-bottom: 10px;
+}
+
+code {
+  padding: 1px 3px;
+  background: var(--gold);
+  color: var(--ink);
+  font-size: 0.92em;
+}
+
+.privacy p {
+  max-width: 76ch;
+  margin-bottom: 0;
+}
+
+.site-footer {
+  padding-block: 22px 30px;
+  font-size: 0.9rem;
+}
+
+.site-footer p {
+  margin-bottom: 8px;
+}
+
+.site-footer a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .site-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding-top: 10px;
+  }
+
+  .wordmark {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .release-tag {
+    align-self: center;
+  }
+
+  nav {
+    width: 100%;
+    margin-left: 0;
+    border-top: 1px solid var(--teal);
+  }
+
+  nav a {
+    flex: 1 1 0;
+    justify-content: center;
+    padding-inline: 6px;
+  }
+
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 20px;
+    padding-top: 26px;
+  }
+
+  h1 {
+    max-width: 14ch;
+    font-size: clamp(2.6rem, 12vw, 4rem);
+  }
+
+  .feature-list {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .feature-list li {
+    padding-block: 12px;
+  }
+
+  .feature-list li + li {
+    padding-left: 0;
+    border-top: 1px dashed var(--teal);
+    border-left: 0;
+  }
+
+  .example,
+  .install-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .event-shot {
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
