@@ -26,6 +26,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "${stage}"' EXIT
 install -Dm0755 "${project_root}/target/release/portdog" "${stage}/usr/bin/portdog"
 install -Dm0644 "${project_root}/README.md" "${stage}/usr/share/doc/portdog/README.md"
+install -Dm0644 "${project_root}/LICENSE" "${stage}/usr/share/doc/portdog/copyright"
 mkdir -p "${stage}/DEBIAN" "${package_dir}"
 
 cat > "${stage}/DEBIAN/control" <<EOF

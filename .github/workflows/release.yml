@@ -184,6 +184,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/portdog.exe (Join-Path $stage 'portdog.exe')
           Copy-Item README.md $stage
+          Copy-Item LICENSE $stage
           Copy-Item packaging/windows/install.ps1 $stage
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path 'dist' "portdog-$version-windows-x86_64.zip") -Force
           $tokens = $null
@@ -213,7 +214,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish private GitHub release
+    name: Publish GitHub release
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     needs: [deb, arch, macos, windows]
     runs-on: ubuntu-24.04
@@ -263,7 +264,7 @@ jobs:
                   printf -- '- `%s` is unsigned and not notarized because signing credentials were not configured for this release. macOS may block first launch; users may need to approve the executable in System Settings > Privacy & Security.\n' "$asset"
                   ;;
                 signed-unnotarized)
-                  printf -- '- `%s` is Developer ID signed but not notarized because Apple notarization credentials were not configured. macOS may still show a Gatekeeper warning; approve it in System Settings > Privacy & Security only if you trust this private release.\n' "$asset"
+                  printf -- '- `%s` is Developer ID signed but not notarized because Apple notarization credentials were not configured. macOS may still show a Gatekeeper warning; approve it in System Settings > Privacy & Security only if you trust this release.\n' "$asset"
                   ;;
                 signed-notarized)
                   printf -- '- `%s` is Developer ID signed and notarized. The tar.gz does not carry a stapled ticket, so Gatekeeper may need an internet connection to check the online ticket.\n' "$asset"

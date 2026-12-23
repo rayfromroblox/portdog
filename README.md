@@ -1,18 +1,20 @@
 # Portdog
 
+[Website](https://rayfromroblox.github.io/portdog/) · [MIT License](LICENSE)
+
 Portdog is a local, read-only terminal app for inspecting sockets and network events by process on Linux, macOS, and Windows.
 
 Current TCP and UDP sockets refresh about every 500 ms. Expand a process with `Enter` to inspect its sockets, recent events, and available process details. Portdog associates domains only with a matching DNS response from the same process and a valid TTL. First-seen markers describe the current session.
 
 ## Install
 
-Download the package for your platform from the [private v0.7.0 release](https://github.com/rayfromroblox/portdog/releases/tag/v0.7.0). The release includes `SHA256SUMS` for the archives and Linux packages.
+Download the package for your platform from the [v0.7.1 release](https://github.com/rayfromroblox/portdog/releases/tag/v0.7.1). The release includes `SHA256SUMS` for the archives and Linux packages.
 
 ### Arch Linux, x86_64
 
 ```sh
 cd ~/Downloads
-sudo pacman -U ./portdog-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./portdog-0.7.1-1-x86_64.pkg.tar.zst
 portdog
 ```
 
@@ -20,19 +22,19 @@ portdog
 
 ```sh
 cd ~/Downloads
-sudo apt install ./portdog_0.7.0-1_amd64.deb
+sudo apt install ./portdog_0.7.1-1_amd64.deb
 portdog
 ```
 
 ### macOS, Apple Silicon or Intel
 
-Choose `portdog-0.7.0-macos-arm64.tar.gz` for Apple Silicon or `portdog-0.7.0-macos-x86_64.tar.gz` for Intel. Replace the archive name below if needed.
+Choose `portdog-0.7.1-macos-arm64.tar.gz` for Apple Silicon or `portdog-0.7.1-macos-x86_64.tar.gz` for Intel. Replace the archive name below if needed.
 
 ```sh
-mkdir -p ~/Downloads/portdog-0.7.0
-tar -xzf ~/Downloads/portdog-0.7.0-macos-arm64.tar.gz -C ~/Downloads/portdog-0.7.0
+mkdir -p ~/Downloads/portdog-0.7.1
+tar -xzf ~/Downloads/portdog-0.7.1-macos-arm64.tar.gz -C ~/Downloads/portdog-0.7.1
 sudo install -d /usr/local/bin
-sudo install -m 755 ~/Downloads/portdog-0.7.0/portdog /usr/local/bin/portdog
+sudo install -m 755 ~/Downloads/portdog-0.7.1/portdog /usr/local/bin/portdog
 portdog
 ```
 
@@ -43,8 +45,8 @@ Check the release notes for the signing and notarization status of each archive.
 Extract the ZIP in PowerShell and run the included installer. It copies `portdog.exe` to your user directory and adds that directory to your user PATH.
 
 ```powershell
-Expand-Archive -LiteralPath "$HOME\Downloads\portdog-0.7.0-windows-x86_64.zip" -DestinationPath "$HOME\Downloads\portdog-0.7.0"
-& "$HOME\Downloads\portdog-0.7.0\install.ps1"
+Expand-Archive -LiteralPath "$HOME\Downloads\portdog-0.7.1-windows-x86_64.zip" -DestinationPath "$HOME\Downloads\portdog-0.7.1"
+& "$HOME\Downloads\portdog-0.7.1\install.ps1"
 portdog
 ```
 
@@ -75,3 +77,7 @@ On Arch, if the toolchain's `ld.lld` cannot load `libxml2.so.2`, build with `RUS
 - `t` cycles the TCP/UDP filter
 - `r` refreshes now
 - `q` or `Esc` quits
+
+## License
+
+Portdog is available under the [MIT License](LICENSE).

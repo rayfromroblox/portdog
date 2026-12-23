@@ -1,8 +1,9 @@
 [package]
 name = "portdog"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.88"
+license = "MIT"
 
 [dependencies]
 crossterm = "0.29"

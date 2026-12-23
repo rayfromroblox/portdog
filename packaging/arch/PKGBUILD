@@ -1,10 +1,10 @@
 pkgname=portdog
-pkgver=0.7.0
+pkgver=0.7.1
 pkgrel=1
 pkgdesc='Local read-only Linux network activity TUI'
 arch=('x86_64')
 url='https://github.com/rayfromroblox/portdog'
-license=()
+license=('MIT')
 depends=('glibc' 'gcc-libs' 'libbpf')
 makedepends=('cargo' 'clang' 'libbpf')
 options=('!lto' '!debug')
@@ -30,4 +30,5 @@ build() {
 package() {
     install -Dm0755 "${srcdir}/target/release/portdog" "${pkgdir}/usr/bin/portdog"
     install -Dm0644 "${_project_root}/README.md" "${pkgdir}/usr/share/doc/portdog/README.md"
+    install -Dm0644 "${_project_root}/LICENSE" "${pkgdir}/usr/share/licenses/portdog/LICENSE"
 }
