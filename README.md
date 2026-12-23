@@ -1,59 +1,77 @@
 # Portdog
 
-Portdog is a local, read-only terminal app for inspecting current network sockets and recent network events by process.
+Portdog is a local, read-only terminal app for inspecting sockets and network events by process on Linux, macOS, and Windows.
 
-It shows TCP and UDP endpoints, groups activity by process, and refreshes current sockets about every 500 ms. Press `Enter` on a process to expand its current sockets, recent events, and an Advanced Details section. That section includes the user ID, parent process, start time, executable, and event-capture status when available. The event timeline records connection attempts, `sendto` attempts, socket close requests, DNS queries and responses, and supported TCP state changes. Portdog maps a destination to a domain only when it observes a matching DNS response from the same process. First-seen markers mean a destination is new to this Portdog session; they are not a risk judgment. Portdog does not alter network traffic, inspect packet payloads, or send telemetry.
+Current TCP and UDP sockets refresh about every 500 ms. Expand a process with `Enter` to inspect its sockets, recent events, and available process details. Portdog associates domains only with a matching DNS response from the same process and a valid TTL. First-seen markers describe the current session.
 
-## Install and run
+## Install
 
-Download the package for your Linux distribution from the [private v0.5.0 release](https://github.com/rayfromroblox/portdog/releases/tag/v0.5.0). These commands assume the browser saved it to `~/Downloads`.
+Download the package for your platform from the [private v0.7.0 release](https://github.com/rayfromroblox/portdog/releases/tag/v0.7.0). The release includes `SHA256SUMS` for the archives and Linux packages.
 
-Arch Linux x86_64:
+### Arch Linux, x86_64
+
 ```sh
 cd ~/Downloads
-sudo pacman -U ./portdog-0.5.0-1-x86_64.pkg.tar.zst
-```
-
-Debian or Ubuntu amd64:
-```sh
-cd ~/Downloads
-sudo apt install ./portdog_0.5.0-1_amd64.deb
-```
-
-After installation, run Portdog from any terminal:
-
-```sh
+sudo pacman -U ./portdog-0.7.0-1-x86_64.pkg.tar.zst
 portdog
 ```
 
-The private v0.5.0 release contains Arch x86_64 and Debian amd64 packages. Run Portdog as your normal user to inspect sockets your account can read. Linux event capture needs root or the `CAP_BPF` and `CAP_PERFMON` capabilities; run `sudo portdog` to enable the full system timeline. Each process's Advanced Details section reports when capture needs permission or drops events.
-
-## Run from source
-
-Requirements: Rust 1.88 or newer, a C++17 compiler, Clang, and libbpf development files.
-
-On Arch Linux, install the native build dependencies with `sudo pacman -S clang libbpf`. On Debian or Ubuntu, use `sudo apt install clang libbpf-dev`. Event capture still requires root or the relevant capabilities at runtime.
+### Debian or Ubuntu, amd64
 
 ```sh
-cargo run
+cd ~/Downloads
+sudo apt install ./portdog_0.7.0-1_amd64.deb
+portdog
 ```
 
-If this Arch setup reports that `ld.lld` cannot load `libxml2.so.2`, use the system BFD linker for the build:
+### macOS, Apple Silicon or Intel
+
+Choose `portdog-0.7.0-macos-arm64.tar.gz` for Apple Silicon or `portdog-0.7.0-macos-x86_64.tar.gz` for Intel. Replace the archive name below if needed.
 
 ```sh
-RUSTFLAGS='-C link-arg=-fuse-ld=bfd' cargo run
+mkdir -p ~/Downloads/portdog-0.7.0
+tar -xzf ~/Downloads/portdog-0.7.0-macos-arm64.tar.gz -C ~/Downloads/portdog-0.7.0
+sudo install -d /usr/local/bin
+sudo install -m 755 ~/Downloads/portdog-0.7.0/portdog /usr/local/bin/portdog
+portdog
 ```
 
-The flag only affects compilation. After building, run `./target/debug/portdog` directly without it. A toolchain with a working default linker can use plain `cargo run`.
+Check the release notes for the signing and notarization status of each archive. macOS may warn on first launch of an unsigned build.
+
+### Windows, x86_64
+
+Extract the ZIP in PowerShell and run the included installer. It copies `portdog.exe` to your user directory and adds that directory to your user PATH.
+
+```powershell
+Expand-Archive -LiteralPath "$HOME\Downloads\portdog-0.7.0-windows-x86_64.zip" -DestinationPath "$HOME\Downloads\portdog-0.7.0"
+& "$HOME\Downloads\portdog-0.7.0\install.ps1"
+portdog
+```
+
+If your organization blocks PowerShell scripts, run the extracted `portdog.exe` directly.
+
+## Event capture and privacy
+
+Portdog keeps observations in memory for the current run and sends no telemetry. It reads the DNS fields needed for matching locally. It does not change traffic, routes, or firewall rules.
+
+Run `portdog` normally for readable sockets. Linux event capture needs root or `CAP_BPF` and `CAP_PERFMON`. On macOS, run `sudo /usr/local/bin/portdog` for DTrace. On Windows, run `portdog` from an Administrator terminal for ETW and passive DNS capture.
+
+macOS excludes SIP-protected processes. Windows socket tables do not expose UDP peers or Unix user IDs. Passive Windows DNS matching covers direct UDP DNS on initially active, supported non-loopback interfaces. Encrypted DNS, resolver services, inaccessible processes, and missing trace events can leave connections unattributed. TCP transitions may be sampled when native state events are unavailable. Advanced Details shows capture coverage and errors.
+
+## Build from source
+
+Install Rust 1.88 or newer and a C++17 compiler. Linux also needs Clang and libbpf development files. macOS needs Xcode command line tools. Windows needs the Visual Studio C++ build tools and Windows SDK.
+
+```sh
+cargo build --locked --release
+```
+
+On Arch, if the toolchain's `ld.lld` cannot load `libxml2.so.2`, build with `RUSTFLAGS='-C link-arg=-fuse-ld=bfd' cargo build --locked --release`.
 
 ## Controls
 
-- `Up` / `Down` or `k` / `j`: select a row
-- `Enter`: expand or collapse a process
-- `t`: cycle the TCP/UDP filter
-- `r`: refresh now
-- `q` or `Esc`: quit
-
-## Current limits
-
-The event list and DNS evidence stay in memory for the current run and are cleared when Portdog exits. Domain matches use same-process DNS responses, destination IP, and TTL; a shared address can serve other names, so treat a match as evidence rather than proof of application intent. Encrypted DNS, OS resolver services, and responses observed before Portdog starts can leave a connection unmapped. Kernel tracepoint availability varies, and current socket snapshots can miss connections that start and end between refreshes. Reports, Windows, and macOS support are planned for later increments.
+- `Up` / `Down` or `k` / `j` select a row
+- `Enter` expands or collapses a process
+- `t` cycles the TCP/UDP filter
+- `r` refreshes now
+- `q` or `Esc` quits

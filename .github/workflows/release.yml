@@ -1,0 +1,282 @@
+name: Build and release
+
+on:
+  pull_request:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-version:
+    name: Verify release version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check package versions and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$version"
+          arch_version="$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)"
+          test "$arch_version" = "$version" || {
+            printf 'Arch version %s does not match Cargo version %s\n' "$arch_version" "$version" >&2
+            exit 1
+          }
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version" || {
+              printf 'Tag %s does not match Cargo version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+              exit 1
+            }
+          fi
+
+  deb:
+    name: Debian package (amd64)
+    needs: verify-version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable
+      - run: rustup default stable
+      - name: Install Debian build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes build-essential clang libbpf-dev
+      - name: Check DNS parser fixtures
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic tests/dns_windows_test.cc -o "$RUNNER_TEMP/portdog-dns-test"
+          "$RUNNER_TEMP/portdog-dns-test"
+      - name: Build package
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$version"
+          packaging/debian/build-deb.sh
+          mkdir -p dist
+          mv "target/packages/portdog_${version}-1_amd64.deb" dist/
+      - uses: actions/upload-artifact@v6
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: release-deb
+          path: dist/portdog_*.deb
+          if-no-files-found: error
+
+  arch:
+    name: Arch package (x86_64)
+    needs: verify-version
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --needed --noconfirm rust cargo clang libbpf zstd util-linux
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+      - name: Build package
+        run: |
+          set -euo pipefail
+          cd packaging/arch
+          runuser -u builder -- makepkg --syncdeps --noconfirm --cleanbuild --force
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p dist
+          install -m 0644 packaging/arch/portdog-*.pkg.tar.zst dist/
+      - uses: actions/upload-artifact@v6
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: release-arch
+          path: dist/portdog-*.pkg.tar.zst
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: verify-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable
+      - run: rustup default stable
+      - name: Run native tests
+        run: cargo test --locked
+      - name: Check elevated TCP event capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked --no-run --message-format=json | python3 -c '
+          import json, sys
+          artifacts = [json.loads(line) for line in sys.stdin]
+          print(next(a["executable"] for a in artifacts if a.get("reason") == "compiler-artifact" and a.get("profile", {}).get("test") and a.get("executable")))
+          ')"
+          sudo -n "$binary" --ignored --exact collector::portable_tests::captures_native_tcp_connect
+          sudo -n "$binary" --ignored --exact collector::portable_tests::captures_native_dns_evidence
+      - name: Build binary
+        run: cargo build --locked --release
+      # These secrets are used only on tag builds. With none configured, the
+      # signer records an unsigned status and lets the release continue.
+      - name: Sign and notarize when credentials are configured
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: packaging/release/sign-macos.sh "target/release/portdog" "${{ matrix.arch }}" "dist/macos-${{ matrix.arch }}-signing-status.txt"
+      - name: Package archive
+        run: packaging/release/package-macos.sh "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v6
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            dist/portdog-*-macos-${{ matrix.arch }}.tar.gz
+            dist/macos-${{ matrix.arch }}-signing-status.txt
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x86_64)
+    needs: verify-version
+    runs-on: windows-2025
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable
+      - run: rustup default stable
+      - name: Run native tests
+        run: cargo test --locked
+      - name: Check elevated TCP event capture
+        run: cargo test --locked collector::portable_tests::captures_native_tcp_connect -- --ignored --exact
+      - name: Check attributed DNS capture
+        shell: pwsh
+        run: |
+          $server = Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ -and $_ -notlike '127.*' } | Select-Object -First 1
+          if (-not $server) { throw 'No IPv4 DNS server is configured for the native capture check' }
+          $env:PORTDOG_TEST_DNS_SERVER = $server
+          cargo test --locked collector::portable_tests::captures_native_windows_dns_evidence -- --ignored --exact
+      - name: Build binary
+        run: cargo build --locked --release
+      - name: Package archive
+        shell: pwsh
+        run: |
+          $versionLine = Get-Content Cargo.toml | Where-Object { $_ -match '^version = "' } | Select-Object -First 1
+          $version = [regex]::Match($versionLine, '^version = "([^"]+)"').Groups[1].Value
+          if (-not $version) { throw 'Could not read the package version from Cargo.toml' }
+          $stage = Join-Path $env:RUNNER_TEMP 'portdog-release'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/portdog.exe (Join-Path $stage 'portdog.exe')
+          Copy-Item README.md $stage
+          Copy-Item packaging/windows/install.ps1 $stage
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path 'dist' "portdog-$version-windows-x86_64.zip") -Force
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $stage 'install.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Check user-local installer
+        shell: pwsh
+        run: |
+          $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'portdog-install-test'
+          $stage = Join-Path $env:RUNNER_TEMP 'portdog-release'
+          try {
+            & (Join-Path $stage 'install.ps1')
+            $installed = Join-Path $env:LOCALAPPDATA 'Programs\Portdog\portdog.exe'
+            if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw 'Installer did not copy portdog.exe' }
+            if ((Get-FileHash $installed).Hash -ne (Get-FileHash (Join-Path $stage 'portdog.exe')).Hash) { throw 'Installed binary differs' }
+            if ((Get-Command portdog -CommandType Application).Source -ne $installed) { throw 'Installed command is missing from PATH' }
+          } finally {
+            [Environment]::SetEnvironmentVariable('Path', $originalPath, 'User')
+          }
+      - uses: actions/upload-artifact@v6
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          name: release-windows-x86_64
+          path: dist/portdog-*-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish private GitHub release
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [deb, arch, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Validate release assets and prepare macOS notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "$GITHUB_REF_NAME" = "v$version" || {
+            printf 'Tag %s does not match Cargo.toml version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          }
+          expected=(
+            "portdog_${version}-1_amd64.deb"
+            "portdog-${version}-1-x86_64.pkg.tar.zst"
+            "portdog-${version}-macos-arm64.tar.gz"
+            "portdog-${version}-macos-x86_64.tar.gz"
+            "portdog-${version}-windows-x86_64.zip"
+          )
+          for asset in "${expected[@]}"; do
+            test -s "dist/$asset" || { printf 'Missing release asset: %s\n' "$asset" >&2; exit 1; }
+          done
+          (cd dist && sha256sum "${expected[@]}" > SHA256SUMS)
+          for arch in arm64 x86_64; do
+            test -s "dist/macos-${arch}-signing-status.txt" || {
+              printf 'Missing macOS signing status for %s\n' "$arch" >&2
+              exit 1
+            }
+          done
+          notes="$RUNNER_TEMP/portdog-macos-release-notes.md"
+          {
+            printf '### macOS assets\n\n'
+            for arch in arm64 x86_64; do
+              asset="portdog-${version}-macos-${arch}.tar.gz"
+              status="$(cat "dist/macos-${arch}-signing-status.txt")"
+              case "$status" in
+                unsigned-unnotarized)
+                  printf -- '- `%s` is unsigned and not notarized because signing credentials were not configured for this release. macOS may block first launch; users may need to approve the executable in System Settings > Privacy & Security.\n' "$asset"
+                  ;;
+                signed-unnotarized)
+                  printf -- '- `%s` is Developer ID signed but not notarized because Apple notarization credentials were not configured. macOS may still show a Gatekeeper warning; approve it in System Settings > Privacy & Security only if you trust this private release.\n' "$asset"
+                  ;;
+                signed-notarized)
+                  printf -- '- `%s` is Developer ID signed and notarized. The tar.gz does not carry a stapled ticket, so Gatekeeper may need an internet connection to check the online ticket.\n' "$asset"
+                  ;;
+                *)
+                  printf 'Unknown macOS signing status for %s: %s\n' "$arch" "$status" >&2
+                  exit 1
+                  ;;
+              esac
+            done
+          } > "$notes"
+          echo "MACOS_RELEASE_NOTES=$notes" >> "$GITHUB_ENV"
+      - name: Create release from the pushed tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/portdog-* dist/portdog_* dist/SHA256SUMS --verify-tag --title "Portdog $GITHUB_REF_NAME" --generate-notes --notes "$(cat "$MACOS_RELEASE_NOTES")"

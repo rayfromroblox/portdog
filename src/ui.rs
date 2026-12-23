@@ -50,6 +50,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn draw_header(frame: &mut Frame, area: ratatui::layout::Rect) {
+    let platform = match std::env::consts::OS {
+        "macos" => "MACOS",
+        "windows" => "WINDOWS",
+        _ => "LINUX",
+    };
     let header = Paragraph::new(vec![
         Line::from(vec![
             Span::styled(
@@ -59,7 +64,7 @@ fn draw_header(frame: &mut Frame, area: ratatui::layout::Rect) {
             Span::styled("  /  NETWORK SOCKETS", Style::default().fg(PAPER)),
         ]),
         Line::from(vec![
-            Span::styled("LINUX", Style::default().fg(MUTED)),
+            Span::styled(platform, Style::default().fg(MUTED)),
             Span::raw("  |  "),
             Span::styled("LOCAL", Style::default().fg(GREEN)),
             Span::raw("  |  "),
@@ -104,14 +109,22 @@ fn draw_filters(frame: &mut Frame, area: ratatui::layout::Rect, app: &App, group
 }
 
 fn capture_status(app: &App) -> &'static str {
-    if app.event_coverage.is_some() {
-        "EVENTS ACTIVE"
-    } else if let Some(error) = &app.event_capture_error {
-        if error.contains("PERFMON") || error.contains("root") || error.contains("permission") {
+    if let Some(error) = &app.event_capture_error {
+        let error = error.to_ascii_lowercase();
+        if error.contains("admin") || error.contains("elevation") {
+            "EVENTS NEED ADMIN"
+        } else if error.contains("perfmon")
+            || error.contains("root")
+            || error.contains("permission")
+        {
             "EVENTS NEED ROOT"
+        } else if app.event_coverage.is_some() {
+            "EVENTS PARTIAL"
         } else {
             "EVENTS UNAVAILABLE"
         }
+    } else if app.event_coverage.is_some() {
+        "EVENTS ACTIVE"
     } else {
         "EVENTS STARTING"
     }
@@ -386,6 +399,12 @@ fn draw_details(
                             Line::from(format!("Event capture: {}", capture_status(app))),
                             Line::from(format!("Collector dropped: {}", app.dropped_events)),
                         ];
+                        if let Some(error) = &app.event_capture_error {
+                            lines.push(Line::from(format!("Capture: {error}")));
+                        }
+                        if let Some(coverage) = &app.event_coverage {
+                            lines.push(Line::from(format!("Coverage: {coverage}")));
+                        }
                         if app.alerts_limited || app.dns_mappings_limited {
                             let mut limits = Vec::new();
                             if app.alerts_limited {
@@ -444,6 +463,17 @@ fn draw_details(
                             Line::from(
                                 "The kernel tracepoint does not reliably identify the owning process.",
                             ),
+                        ]
+                    } else if key.name == "Unattributed events" {
+                        vec![
+                            Line::from(Span::styled(
+                                "UNATTRIBUTED EVENTS",
+                                Style::default().fg(AMBER).add_modifier(Modifier::BOLD),
+                            )),
+                            Line::from(format!(
+                                "{} network events have no reliable process owner.",
+                                group.events.len()
+                            )),
                         ]
                     } else {
                         vec![

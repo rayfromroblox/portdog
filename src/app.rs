@@ -193,7 +193,11 @@ impl App {
 
         event.domain = Some(domain.clone());
         event.resolved_ip = Some(resolved_ip.clone());
-        event.domain_evidence = Some(format!("DNS response observed (TTL {}s).", event.dns_ttl));
+        event.domain_evidence = Some(if event.dns_ttl == 0 {
+            "DNS response observed; no usable TTL.".to_owned()
+        } else {
+            format!("DNS response observed (TTL {}s).", event.dns_ttl)
+        });
 
         if event.pid == 0
             || event.process_start_ticks == 0
@@ -562,11 +566,16 @@ impl App {
     }
 
     fn event_group_key(event: &ConnectionEvent) -> GroupKey {
-        if event.kind == "TCP STATE" || event.pid == 0 {
+        if event.pid == 0 {
             GroupKey {
                 kind: GroupKind::Unattributed,
                 pid: 0,
-                name: "Kernel events".to_owned(),
+                name: if event.kind == "TCP STATE" {
+                    "Kernel events"
+                } else {
+                    "Unattributed events"
+                }
+                .to_owned(),
                 process_start_ticks: 0,
             }
         } else {
@@ -706,6 +715,17 @@ mod tests {
     }
 
     #[test]
+    fn tcp_states_keep_a_known_owner_and_unknown_events_stay_unattributed() {
+        let mut event = process_event(100);
+        event.kind = "TCP STATE".to_owned();
+        assert_eq!(App::event_group_key(&event).kind, GroupKind::Process);
+        event.pid = 0;
+        assert_eq!(App::event_group_key(&event).name, "Kernel events");
+        event.kind = "DNS RESPONSE".to_owned();
+        assert_eq!(App::event_group_key(&event).name, "Unattributed events");
+    }
+
+    #[test]
     fn same_process_dns_response_explains_a_later_destination() {
         let mut app = app();
         app.observe_event(dns_answer(100, "Example.TEST", "203.0.113.5", 1_000, 60));
@@ -731,6 +751,23 @@ mod tests {
 
         app.observe_event(outbound_event(100, 1_600));
         assert_eq!(app.events.back().unwrap().alert, None);
+    }
+
+    #[test]
+    fn dns_without_usable_ttl_does_not_name_a_connection() {
+        let mut app = app();
+        app.observe_event(dns_answer(100, "example.test", "203.0.113.5", 1_000, 0));
+        assert!(
+            app.events
+                .back()
+                .unwrap()
+                .domain_evidence
+                .as_deref()
+                .unwrap()
+                .contains("no usable TTL")
+        );
+        app.observe_event(outbound_event(100, 1_500));
+        assert_eq!(app.events.back().unwrap().domain, None);
     }
 
     #[test]
